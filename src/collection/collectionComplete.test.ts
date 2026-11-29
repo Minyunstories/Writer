@@ -3,7 +3,7 @@ import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { expect, test } from 'vitest'
 import type { CollectionItem } from '../types'
-import { collectionCompletionSource } from './collectionComplete'
+import { collectionCompletionSource, describe, isImage, labelsOf, parseSense, senseOf } from './collectionComplete'
 import { favoriteKey } from './favoritesFile'
 
 const items: CollectionItem[] = [
@@ -42,8 +42,9 @@ const labels = (list: CollectionItem[], doc: string) => completeIn(list, doc)?.o
 
 test('a search word that is an entry brings its whole group first, then the other matches', () => {
   expect(labels(bank, 'He was //swift')).toEqual(['swift', 'rapid', 'breakneck', 'brisk', 'swiftly done', 'Swift'])
-  // Siblings show where they come from, like every other suggestion.
-  expect(completeIn(bank, '//swift')?.options[1].detail).toBe('Speed · fast')
+  // Siblings stand under their group's heading, which says where they come from.
+  expect(completeIn(bank, '//swift')?.options[1].section).toEqual({ name: 'fast · Speed', rank: 0 })
+  expect(completeIn(bank, '//swift')?.options[1].detail).toBeUndefined()
 })
 
 test('a word in several groups offers all of them; partial words and entries without a group offer no siblings', () => {
@@ -105,12 +106,12 @@ test('inflected forms find their group: walking, walks, swiftly, colder', () => 
 test('suggestions already in the chapter stay in place, marked with how often they occur', () => {
   const options = completeIn(words, 'The chilly night. Chilly, she thought. An icy-blue sky. //cold')!.options
   expect(options.map((o) => o.label)).toEqual(['chilly', 'icy', 'bitter', 'stone-cold', 'He was cold to her.'])
-  expect(options[0].detail).toBe('2× im Kapitel · Temperature · cold (air)')
-  expect(options[1].detail).toBe('1× im Kapitel · Temperature · cold (air)')
-  expect(options[2].detail).toBe('Temperature · cold (air)')
+  expect(options[0].detail).toBe('2× im Kapitel')
+  expect(options[1].detail).toBe('1× im Kapitel')
+  expect(options[2].detail).toBeUndefined()
   expect(options.filter((o) => (o as { used?: boolean }).used).map((o) => o.label)).toEqual(['chilly', 'icy'])
   // The word being typed does not count itself.
-  expect(completeIn(words, 'It was //chilly')!.options[0].detail).toBe('Temperature · cold (air)')
+  expect(completeIn(words, 'It was //chilly')!.options[0].detail).toBeUndefined()
 })
 
 test('only the names before the brackets lead to a group, as a whole: "thin" is not "things"', () => {
@@ -158,6 +159,96 @@ test('a hint and markers come first in the line under a suggestion', () => {
     { id: 'h2', text: 'baking', category: 'Temperature', group: 'hot (air)', tags: ['Word Bank'], createdAt: 2, updatedAt: 2 },
   ]
   const options = completeIn(list, 'It was close. //hot')!.options
-  expect(options[0].detail).toBe('1× im Kapitel · schwül, stickig · British · Temperature · hot (air)')
-  expect(options[1].detail).toBe('Temperature · hot (air)')
+  expect(options[0].detail).toBe('1× im Kapitel · schwül, stickig · British')
+  expect(options[1].detail).toBeUndefined()
+})
+
+const scenes: CollectionItem[] = [
+  { id: 'i0', text: 'gold burning in the firelight', category: 'Images · Jewellery', group: 'gold', tags: ['Sensory Images', 'sight'], createdAt: 0, updatedAt: 0 },
+  { id: 'b1', text: 'chilly', category: 'Temperature', group: 'cold (air)', tags: ['Word Bank'], createdAt: 1, updatedAt: 1 },
+  { id: 'b2', text: 'frosty', category: 'Temperature', group: 'cold (air)', tags: ['Word Bank'], createdAt: 2, updatedAt: 2 },
+  { id: 'b3', text: 'golden', category: 'Colour & Shade', group: 'yellow / gold', tags: ['Word Bank'], createdAt: 3, updatedAt: 3 },
+  { id: 'b4', text: 'gilt', category: 'Colour & Shade', group: 'yellow / gold', tags: ['Word Bank'], createdAt: 4, updatedAt: 4 },
+  { id: 'i1', text: 'breath clouding in the air', category: 'Images · Seasons & Times', group: 'winter', tags: ['Sensory Images', 'sight'], createdAt: 5, updatedAt: 5 },
+  { id: 'i2', text: 'the iron smell of frost', category: 'Images · Seasons & Times', group: 'winter', tags: ['Sensory Images', 'Smell'], createdAt: 6, updatedAt: 6 },
+  { id: 'i3', text: 'a dark, cold night', category: 'Images · Seasons & Times', group: 'night', tags: ['Sensory Images', 'sight'], createdAt: 7, updatedAt: 7 },
+]
+
+test('//winter shows its image group', () => {
+  expect(labels(scenes, 'It was //winter')).toEqual(['breath clouding in the air', 'the iron smell of frost'])
+})
+
+test('//cold leaves out images found only by text', () => {
+  expect(labels(scenes, 'It was //cold')).toEqual(['chilly', 'frosty'])
+})
+
+test('///cold shows only images', () => {
+  expect(labels(scenes, 'It was ///cold')).toEqual(['a dark, cold night'])
+  expect(labels(scenes, '///winter')).toEqual(['breath clouding in the air', 'the iron smell of frost'])
+})
+
+test('//gold: word bank group first, image group after', () => {
+  expect(labels(scenes, '//gold')).toEqual(['golden', 'gilt', 'gold burning in the firelight'])
+})
+
+test('sense filter in English, German and by prefix', () => {
+  for (const sense of ['smell', 'riechen', 'sm', 'RI']) expect(labels(scenes, `//winter:${sense}`)).toEqual(['the iron smell of frost'])
+  expect(labels(scenes, '///night:sehen')).toEqual(['a dark, cold night'])
+  expect(labels(scenes, '//winter:')).toEqual(['breath clouding in the air', 'the iron smell of frost'])
+  // Ambiguous (sight, sound, smell, schmecken) or unknown: no list.
+  expect(labels(scenes, '//winter:s')).toBeUndefined()
+  expect(labels(scenes, '//winter:xyz')).toBeUndefined()
+})
+
+test('three slashes in addresses open nothing', () => {
+  expect(completeIn(scenes, 'see file:///winter')).toBeNull()
+  expect(completeIn(scenes, 'path a////winter')).toBeNull()
+})
+
+test('parseSense knows the six senses in English and German', () => {
+  expect(parseSense('Hören')).toBe('sound')
+  expect(parseSense('kö')).toBe('body')
+  expect(parseSense('touch')).toBe('touch')
+  expect(parseSense('')).toBeUndefined()
+  expect(parseSense('t')).toBeNull()
+})
+
+test('an image is tagged as one or lives in an Images area', () => {
+  expect(isImage(scenes[0])).toBe(true)
+  expect(isImage({ id: 'o', text: 'my own picture', category: 'Images · Mine', createdAt: 1, updatedAt: 1 })).toBe(true)
+  expect(isImage(scenes[1])).toBe(false)
+  expect(senseOf(scenes[6])).toBe('smell')
+  expect(senseOf(scenes[1])).toBeUndefined()
+})
+
+test('an image group named after the word comes before word bank groups that only share a form of it', () => {
+  const list: CollectionItem[] = [
+    { id: 'f1', text: 'touching', category: 'Situations', group: 'tragic', tags: ['Word Bank'], createdAt: 1, updatedAt: 1 },
+    { id: 'f2', text: 'moving', category: 'Situations', group: 'tragic', tags: ['Word Bank'], createdAt: 2, updatedAt: 2 },
+    { id: 'f3', text: 'a brush of fingertips', category: 'Images · Sensations', group: 'touch / caress', tags: ['Sensory Images', 'touch'], createdAt: 3, updatedAt: 3 },
+  ]
+  expect(labels(list, '//touch')).toEqual(['a brush of fingertips', 'touching', 'moving'])
+})
+
+test('grouped suggestions sit under their group heading', () => {
+  const options = completeIn(scenes, 'It was //winter')!.options
+  expect(options[0].section).toEqual({ name: 'winter · Images · Seasons & Times', rank: 0 })
+  expect(options[1].section).toEqual({ name: 'winter · Images · Seasons & Times', rank: 0 })
+  // The heading says where it comes from, so the line under it only has hint, markers and sense.
+  expect(options[0].detail).toBe('sight')
+  const gold = completeIn(scenes, '//gold')!.options
+  expect(gold.map((o) => (o.section as { name: string }).name)).toEqual(['yellow / gold · Colour & Shade', 'yellow / gold · Colour & Shade', 'gold · Images · Jewellery'])
+  expect((gold[2].section as { rank: number }).rank).toBe(1)
+})
+
+test('text and tag matches stand under „Weitere Treffer“ with the full line', () => {
+  const option = completeIn(scenes, '///cold')!.options[0]
+  expect(option.section).toEqual({ name: 'Weitere Treffer', rank: 1e6 })
+  expect(option.detail).toBe('sight · Images · Seasons & Times · night')
+})
+
+test('stock shows as a marker, the sense after the markers', () => {
+  const item: CollectionItem = { id: 's', text: 'the dead of night', category: 'Images · Seasons & Times', group: 'midnight', note: 'tiefste Nacht', tags: ['Sensory Images', 'stock', 'sight'], createdAt: 1, updatedAt: 1 }
+  expect(describe(item)).toBe('tiefste Nacht · stock · sight · Images · Seasons & Times · midnight')
+  expect(labelsOf(item)).toEqual(['stock', 'sight'])
 })

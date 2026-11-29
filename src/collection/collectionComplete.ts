@@ -1,22 +1,76 @@
-import { insertCompletionText, pickedCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import {
+  insertCompletionText,
+  pickedCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+  type CompletionSection,
+} from '@codemirror/autocomplete'
 import { baseForms } from '../synonyms/thesaurus'
 import type { CollectionItem } from '../types'
 import { favoriteKey } from './favoritesFile'
 
-/** "//" at a word start, then the search word. Not after ":" or "/" (web addresses). */
-const TRIGGER = /(?:^|[^:/\p{L}\p{N}])(\/\/([\p{L}\p{N}'’ -]{1,40}))$/u
+/**
+ * "//" at a word start (or "///" for sensory images only), then the search word and maybe ":sense".
+ * Not after ":" or "/" (web addresses).
+ */
+const TRIGGER = /(?:^|[^:/\p{L}\p{N}])(\/\/(\/?)([\p{L}\p{N}'’ -]{1,40})(?::(\p{L}{0,12}))?)$/u
 const MAX_OPTIONS = 30
+/** The heading over text, area and tag matches; below every group. */
+const MORE_MATCHES: CompletionSection = { name: 'Weitere Treffer', rank: 1e6 }
 const LETTER = /[\p{L}\p{N}]/u
 
 /** Markers the word bank uses (register, region); other tags such as the catalogue part are not shown. */
-export const MARKERS = ['informal', 'slang', 'old-fashioned', 'literary', 'formal', 'British', 'Scottish', 'American', 'modern', 'archaic', 'regional', 'dated', 'rare']
+export const MARKERS = ['informal', 'slang', 'old-fashioned', 'literary', 'formal', 'British', 'Scottish', 'American', 'modern', 'archaic', 'regional', 'dated', 'rare', 'stock']
 const MARKER_KEYS = new Set(MARKERS.map((marker) => marker.toLowerCase()))
 export const markersOf = (item: CollectionItem) => (item.tags ?? []).filter((tag) => MARKER_KEYS.has(tag.trim().toLowerCase()))
 
-/** What a suggestion says about itself: hint and markers, then where it comes from. */
+/** A sensory image: tagged as part of the images, or kept in an area „Images · …“. */
+export function isImage(item: CollectionItem): boolean {
+  return item.category.startsWith('Images · ') || (item.tags ?? []).some((tag) => tag.trim().toLowerCase() === 'sensory images')
+}
+
+/** The senses an image can be tagged with; body = felt inside the body. */
+export const SENSES = ['sight', 'sound', 'smell', 'taste', 'touch', 'body'] as const
+export type Sense = (typeof SENSES)[number]
+const SENSE_NAMES: [string, Sense][] = [
+  ['sight', 'sight'], ['sehen', 'sight'], ['sound', 'sound'], ['hören', 'sound'], ['smell', 'smell'], ['riechen', 'smell'],
+  ['taste', 'taste'], ['schmecken', 'taste'], ['touch', 'touch'], ['fühlen', 'touch'], ['body', 'body'], ['körper', 'body'],
+]
+
+/** The sense of an item, from its tags. */
+export function senseOf(item: CollectionItem): Sense | undefined {
+  for (const tag of item.tags ?? []) {
+    const sense = SENSES.find((name) => name === tag.trim().toLowerCase())
+    if (sense) return sense
+  }
+  return undefined
+}
+
+/** A sense from its English or German name or a unique start of one; undefined when empty, null when unknown or ambiguous. */
+export function parseSense(word: string): Sense | null | undefined {
+  const start = word.trim().toLowerCase()
+  if (!start) return undefined
+  const senses = new Set(SENSE_NAMES.filter(([name]) => name.startsWith(start)).map(([, sense]) => sense))
+  return senses.size === 1 ? [...senses][0] : null
+}
+
+
+/** Markers, then the sense of an image: what is shown next to the hint. */
+export function labelsOf(item: CollectionItem): string[] {
+  const sense = senseOf(item)
+  return sense ? [...markersOf(item), sense] : markersOf(item)
+}
+
+/** What a suggestion says about itself: hint, markers and sense. */
+export function about(item: CollectionItem): string {
+  return [item.note?.trim(), ...labelsOf(item)].filter(Boolean).join(' · ')
+}
+
+/** What a suggestion says about itself, then where it comes from. */
 export function describe(item: CollectionItem): string {
   const where = item.group ? `${item.category} · ${item.group}` : item.category
-  return [item.note?.trim(), markersOf(item).join(', '), where].filter(Boolean).join(' · ')
+  return [about(item), where].filter(Boolean).join(' · ')
 }
 
 /** Favourites (all devices) and recently used words (this device), by favourite key. */
@@ -95,6 +149,11 @@ export function groupsFor(items: CollectionItem[], query: string): Set<string> {
   return keys
 }
 
+/** The groups named after the search word itself or holding it as an entry, without other forms. */
+export function exactGroupsFor(items: CollectionItem[], query: string): Set<string> {
+  return new Set(groupIndex(items).get(query) ?? [])
+}
+
 /** How often the text stands in the (lower-cased) chapter as a whole word or phrase. */
 export function countIn(chapter: string, text: string): number {
   const plain = text.replace(/\*\*|__|==|[*_]/g, '').trim().toLowerCase()
@@ -108,7 +167,7 @@ export function countIn(chapter: string, text: string): number {
 }
 
 /** The searchable fields of each item, lower-cased once per collection list. */
-const searchable = new WeakMap<CollectionItem[], { text: string; other: string[] }[]>()
+const searchable = new WeakMap<CollectionItem[], { text: string; other: string[]; image: boolean }[]>()
 function fieldsOf(items: CollectionItem[]) {
   const cached = searchable.get(items)
   if (cached) return cached
@@ -116,15 +175,26 @@ function fieldsOf(items: CollectionItem[]) {
     text: item.text.toLowerCase(),
     // Explanations in brackets („(things, spaces)“) do not count.
     other: [item.category, (item.group ?? '').split('(')[0], ...(item.tags ?? [])].map((field) => field.toLowerCase()),
+    image: isImage(item),
   }))
   searchable.set(items, fields)
   return fields
+}
+
+/** The images of a collection list, kept once per list so the indexes above stay cached. */
+const imageLists = new WeakMap<CollectionItem[], CollectionItem[]>()
+function imagesOf(items: CollectionItem[]): CollectionItem[] {
+  let images = imageLists.get(items)
+  if (!images) imageLists.set(items, (images = items.filter(isImage)))
+  return images
 }
 
 /**
  * Typing "//word" offers items from the collection; picking one puts its text in place.
  * Only word starts match. First come the groups for the word (named after it, also inflected,
  * or holding it as an entry), then entries whose text matches, then category and tag matches.
+ * Sensory images come in "//" only as groups, after the other groups; "///" offers images alone.
+ * ":sense" after the word keeps the entries with that sense.
  */
 export function collectionCompletionSource(
   items: () => CollectionItem[],
@@ -136,33 +206,52 @@ export function collectionCompletionSource(
     const before = line.text.slice(0, context.pos - line.from)
     const match = TRIGGER.exec(before)
     if (!match) return null
-    const query = match[2].trim().toLowerCase()
+    const imagesOnly = match[2] === '/'
+    const query = match[3].trim().toLowerCase()
     if (!query) return null
+    const sense = match[4] === undefined ? undefined : parseSense(match[4])
+    if (sense === null) return null
     const from = context.pos - match[1].length
-    const all = items()
+    const all = imagesOnly ? imagesOf(items()) : items()
     const groups = groupsFor(all, query)
     const groupOrder = [...groups]
     const fields = fieldsOf(all)
-    const ranked: CollectionItem[][] = [[], [], []]
+    let ranked: CollectionItem[][] = [[], [], []]
     all.forEach((item, i) => {
       if (item.group && groups.has(groupKey(item))) ranked[0].push(item)
+      // In "//" an image comes only with its group.
+      else if (!imagesOnly && fields[i].image) return
       else if (startsWord(fields[i].text, query)) ranked[1].push(item)
       else if (fields[i].other.some((field) => startsWord(field, query))) ranked[2].push(item)
     })
-    // Within the first step the groups stay together, in the order they first appear.
+    if (sense) ranked = ranked.map((step) => step.filter((item) => senseOf(item) === sense))
+    // Within the first step the groups stay together, in the order they first appear: groups for the word itself
+    // before groups for another form of it, and at each of the two the image groups after the others.
     const prefs = preferences?.()
-    ranked[0].sort((a, b) => groupOrder.indexOf(groupKey(a)) - groupOrder.indexOf(groupKey(b)) || preferred(a, b, prefs))
+    const exact = exactGroupsFor(all, query)
+    const tiers = groupOrder.length
+    const place = (item: CollectionItem) =>
+      (exact.has(groupKey(item)) ? 0 : 2 * tiers) + (isImage(item) ? tiers : 0) + groupOrder.indexOf(groupKey(item))
+    ranked[0].sort((a, b) => place(a) - place(b) || preferred(a, b, prefs))
     const chapter = (context.state.doc.sliceString(0, from) + context.state.doc.sliceString(context.pos)).toLowerCase()
-    const options: CollectionCompletion[] = ranked
-      .flat()
-      .slice(0, MAX_OPTIONS)
-      .map((item) => {
-        const where = describe(item)
+    // Group matches stand under a heading per group (which says where they come from), the rest under one heading.
+    const headings = new Map<string, CompletionSection>()
+    const sectionOf = (item: CollectionItem) => {
+      const key = groupKey(item)
+      let heading = headings.get(key)
+      if (!heading) headings.set(key, (heading = { name: `${item.group} · ${item.category}`, rank: headings.size }))
+      return heading
+    }
+    const shown = ranked.flatMap((step, index) => step.map((item) => ({ item, grouped: index === 0 }))).slice(0, MAX_OPTIONS)
+    const options: CollectionCompletion[] = shown.map(({ item, grouped }) => {
+        const line = grouped ? about(item) : describe(item)
         const times = countIn(chapter, item.text)
+        const detail = [times ? `${times}× im Kapitel` : '', line].filter(Boolean).join(' · ')
         return {
           // Shown without markup; the text itself goes in as written.
           label: item.text.replace(/\*\*|__|==|[*_]/g, ''),
-          detail: times ? `${times}× im Kapitel · ${where}` : where,
+          ...(detail ? { detail } : {}),
+          section: grouped ? sectionOf(item) : MORE_MATCHES,
           type: 'text',
           apply: (view, completion, start, end) => {
             view.dispatch({ ...insertCompletionText(view.state, item.text, start, end), annotations: pickedCompletion.of(completion) })

@@ -150,6 +150,21 @@ test('markers show next to the hint of an entry', () => {
   expect(screen.getByText('British · informal')).toBeInTheDocument()
 })
 
+test('an image shows its sense after the markers', () => {
+  render(
+    <CollectionPanel
+      collection={{ items: [{ id: 'i', text: 'the iron smell of frost', category: 'Images · Seasons & Times', group: 'winter', tags: ['Sensory Images', 'stock', 'smell'], createdAt: 1, updatedAt: 1 }] }}
+      onInsert={vi.fn()}
+      onAddSelection={vi.fn()}
+      onDelete={vi.fn()}
+      onImport={vi.fn(async () => null)}
+      onOpenSource={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  )
+  expect(screen.getByText('stock · smell')).toBeInTheDocument()
+})
+
 const bank: Collection = {
   items: [
     { id: 'b1', text: 'swift', category: 'Speed', group: 'fast / quick', createdAt: 1, updatedAt: 1 },

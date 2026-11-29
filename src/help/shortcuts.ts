@@ -22,7 +22,12 @@ export const SHORTCUT_GROUPS: { title: string; items: Shortcut[] }[] = [
       { keys: 'Strg+Umschalt+K', what: 'markierten Text in die Sammlung' },
       { keys: 'Strg+Umschalt+L', what: 'markiertes Wort ins Vokabelheft (wenn das Modul an ist)' },
       { keys: '[[', what: 'Wiki-Vorschläge' },
-      { keys: '//', what: 'Vorschläge aus der Sammlung (zuerst die Gruppen zum Wort, auch gebeugt)' },
+      { keys: '//', what: 'Vorschläge aus der Sammlung (zuerst die Gruppen zum Wort, auch gebeugt; Sinnesbilder nur als Gruppe)' },
+      { keys: '///', what: 'Nur Sinnesbilder aus der Sammlung' },
+      {
+        keys: '//wort:sinn',
+        what: 'Nach Sinn filtern: sight, sound, smell, taste, touch, body (auch sehen, hören, riechen, schmecken, fühlen, körper; der Anfang reicht)',
+      },
     ],
   },
   {

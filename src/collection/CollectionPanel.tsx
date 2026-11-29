@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { Collection, CollectionItem } from '../types'
-import { markersOf } from './collectionComplete'
+import { labelsOf } from './collectionComplete'
 import { favoriteKey } from './favoritesFile'
 import { inlineMarkdown } from './inlineMarkdown'
 import './collection.css'
@@ -243,11 +243,11 @@ export function CollectionPanel({
                             ×
                           </button>
                         </span>
-                        {(item.note || markersOf(item).length > 0) && (
+                        {(item.note || labelsOf(item).length > 0) && (
                           <p className="muted collection-item-note">
                             {item.note}
-                            {item.note && markersOf(item).length > 0 && ' '}
-                            {markersOf(item).length > 0 && <span className="collection-markers">{markersOf(item).join(' · ')}</span>}
+                            {item.note && labelsOf(item).length > 0 && ' '}
+                            {labelsOf(item).length > 0 && <span className="collection-markers">{labelsOf(item).join(' · ')}</span>}
                           </p>
                         )}
                         {item.source && (

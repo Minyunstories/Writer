@@ -22,6 +22,13 @@ test('lists the paragraph move and the help key itself', () => {
   expect(screen.getByText('Schnellsprung zu Kapitel oder Wiki-Eintrag')).toBeInTheDocument()
 })
 
+test('explains /// and the sense filter', () => {
+  render(<ShortcutsDialog onClose={() => {}} />)
+  expect(screen.getByText('///')).toBeInTheDocument()
+  expect(screen.getByText('Nur Sinnesbilder aus der Sammlung')).toBeInTheDocument()
+  expect(screen.getByText('//wort:sinn')).toBeInTheDocument()
+})
+
 test('closes with the button', async () => {
   const onClose = vi.fn()
   render(<ShortcutsDialog onClose={onClose} />)

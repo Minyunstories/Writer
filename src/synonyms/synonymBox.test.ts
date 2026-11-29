@@ -190,6 +190,20 @@ test('a collection word shows its hint and markers when pointed at', async () =>
   expect(fleet.title).toBe('flink · literary')
 })
 
+test('an image shows its sense after the markers when pointed at', async () => {
+  const items: CollectionItem[] = [
+    { id: 'a', text: 'winter', category: 'Images · Seasons & Times', group: 'winter', tags: ['Sensory Images', 'sight'], createdAt: 1, updatedAt: 1 },
+    { id: 'b', text: 'the iron smell of frost', category: 'Images · Seasons & Times', group: 'winter', tags: ['Sensory Images', 'stock', 'smell'], createdAt: 2, updatedAt: 2 },
+  ]
+  view = new EditorView({
+    state: EditorState.create({ doc: 'winter', selection: EditorSelection.single(2), extensions: [synonyms({ load: async () => thesaurus }), synonymCollection(() => items)] }),
+    parent: document.body,
+  })
+  showSynonyms(view)
+  await wait()
+  expect(document.querySelector<HTMLButtonElement>('button[data-word="the iron smell of frost"]')!.title).toBe('stock · smell')
+})
+
 test('the hint also stands as small text under its word (shown on touch screens), outside the button', async () => {
   const items: CollectionItem[] = [
     { id: 'a', text: 'swift', category: 'Speed', group: 'fast', createdAt: 1, updatedAt: 1 },
