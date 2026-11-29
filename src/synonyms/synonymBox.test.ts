@@ -204,6 +204,21 @@ test('an image shows its sense after the markers when pointed at', async () => {
   expect(document.querySelector<HTMLButtonElement>('button[data-word="the iron smell of frost"]')!.title).toBe('stock · smell')
 })
 
+test('a used image moves to the end of its group', async () => {
+  const items: CollectionItem[] = ['winter', 'image x here', 'image y here', 'image z here'].map((text, n) => ({
+    id: `w${n}`, text, category: 'Images · Test', group: 'winter', tags: ['Sensory Images', 'sight'], createdAt: n, updatedAt: n,
+  }))
+  const preferences = () => ({ favorites: new Set<string>(), recent: new Map([[favoriteKey('Images · Test', 'image y here'), 5]]) })
+  view = new EditorView({
+    state: EditorState.create({ doc: 'winter', selection: EditorSelection.single(2), extensions: [synonyms({ load: async () => thesaurus }), synonymCollection({ items: () => items, preferences })] }),
+    parent: document.body,
+  })
+  showSynonyms(view)
+  await wait()
+  const words = [...document.querySelectorAll<HTMLButtonElement>('button[data-word]')].map((b) => b.dataset.word)
+  expect(words.slice(0, 3)).toEqual(['image x here', 'image z here', 'image y here'])
+})
+
 test('the hint also stands as small text under its word (shown on touch screens), outside the button', async () => {
   const items: CollectionItem[] = [
     { id: 'a', text: 'swift', category: 'Speed', group: 'fast', createdAt: 1, updatedAt: 1 },

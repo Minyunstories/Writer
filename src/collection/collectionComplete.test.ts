@@ -3,7 +3,7 @@ import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { expect, test } from 'vitest'
 import type { CollectionItem } from '../types'
-import { collectionCompletionSource, describe, isImage, labelsOf, parseSense, senseOf } from './collectionComplete'
+import { collectionCompletionSource, describe, isImage, labelsOf, parseSense, senseOf, usesLine, type Preferences } from './collectionComplete'
 import { favoriteKey } from './favoritesFile'
 
 const items: CollectionItem[] = [
@@ -251,4 +251,43 @@ test('stock shows as a marker, the sense after the markers', () => {
   const item: CollectionItem = { id: 's', text: 'the dead of night', category: 'Images · Seasons & Times', group: 'midnight', note: 'tiefste Nacht', tags: ['Sensory Images', 'stock', 'sight'], createdAt: 1, updatedAt: 1 }
   expect(describe(item)).toBe('tiefste Nacht · stock · sight · Images · Seasons & Times · midnight')
   expect(labelsOf(item)).toEqual(['stock', 'sight'])
+})
+
+test('the line says how often an entry stands in the book and here', () => {
+  expect(usesLine(1, 2, 5)).toBe('3× im Buch, davon 1× hier')
+  expect(usesLine(0, 2, 5)).toBe('2× im Buch')
+  expect(usesLine(1, 0, 5)).toBe('1× im Kapitel')
+  expect(usesLine(0, 4, 1)).toBe('')
+  expect(usesLine(2, 0, 1)).toBe('2× im Kapitel')
+})
+
+test('images and phrases count in the whole book; single words only in the chapter', () => {
+  const book = () => 'the storm came. the iron smell of frost. rain fell. the iron smell of frost. chilly.'
+  const source = collectionCompletionSource(() => scenes, undefined, undefined, book)
+  const ask = (doc: string) => source(new CompletionContext(EditorState.create({ doc }), doc.length, false))!.options
+  const frost = ask('The iron smell of frost. It was //winter').find((o) => o.label === 'the iron smell of frost')!
+  expect(frost.detail).toBe('3× im Buch, davon 1× hier · smell')
+  expect((frost as { used?: boolean }).used).toBe(true)
+  const elsewhere = ask('It was //winter').find((o) => o.label === 'the iron smell of frost')!
+  expect(elsewhere.detail).toBe('2× im Buch · smell')
+  expect((elsewhere as { used?: boolean }).used).toBe(true)
+  // „chilly“ stands in another chapter, but a single word is only counted where you write.
+  const chilly = ask('It was //cold').find((o) => o.label === 'chilly')!
+  expect(chilly.detail).toBeUndefined()
+  expect((chilly as { used?: boolean }).used).toBeUndefined()
+})
+
+const pics: CollectionItem[] = ['a', 'b', 'c', 'd'].map((t, n) => ({
+  id: `p${n}`, text: `image ${t} here`, category: 'Images · Test', group: 'scene', tags: ['Sensory Images', 'sight'], createdAt: n, updatedAt: n,
+}))
+const picKey = (t: string) => favoriteKey('Images · Test', `image ${t} here`)
+
+test('used images move down: unused first, then older uses, the newest last', () => {
+  const ask = (list: CollectionItem[], prefs: Preferences, book?: () => string) =>
+    collectionCompletionSource(() => list, () => prefs, undefined, book)(new CompletionContext(EditorState.create({ doc: '//scene' }), 7, false))!.options.map((o) => o.label)
+  const recent = new Map([[picKey('a'), 1], [picKey('b'), 2]])
+  expect(ask(pics.slice(0, 3), { favorites: new Set(), recent })).toEqual(['image c here', 'image a here', 'image b here'])
+  expect(ask(pics.slice(0, 3), { favorites: new Set([picKey('b')]), recent })).toEqual(['image b here', 'image c here', 'image a here'])
+  // In the book but not used here lately: after the unused, before the recent ones.
+  expect(ask(pics, { favorites: new Set(), recent }, () => 'the storm came. image c here.')).toEqual(['image d here', 'image c here', 'image a here', 'image b here'])
 })

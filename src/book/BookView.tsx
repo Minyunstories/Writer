@@ -72,6 +72,7 @@ import { collectionCompletionSource } from '../collection/collectionComplete'
 import { synonymCollection } from '../synonyms/synonymBox'
 import { favoriteKeys } from '../collection/favoritesFile'
 import { recentUses, recordUse } from '../collection/recent'
+import { useOtherChapters } from '../collection/useOtherChapters'
 import { useFavorites } from '../collection/useFavorites'
 import { setFavorite } from '../storage/favorites'
 import { parseCatalogue } from '../collection/collectionFile'
@@ -188,6 +189,8 @@ export function BookView({ renderChapter }: Props) {
   // Favourites (all devices) and recently used words (this device) order the words within a group.
   const preferencesRef = useRef(() => ({ favorites: favoritesRef.current, recent: recentUses() }))
   const useWord = useRef((item: CollectionItem) => recordUse(item.category, item.text))
+  // The rest of the book, for „schon im Buch“ under images and phrases.
+  const otherChapters = useOtherChapters(bookId, section === 'chapters' ? (itemId ?? null) : null)
   /** Text on its way into the collection, with where it came from. */
   const [collecting, setCollecting] = useState<{ text: string; source?: { chapterId: string; offset: number } } | null>(null)
   /** The chapter editor, for putting collection items in at the cursor. */
@@ -511,7 +514,7 @@ export function BookView({ renderChapter }: Props) {
           await reloadWiki()
         },
         },
-        [collectionCompletionSource(() => collectionRef.current.items, preferencesRef.current, useWord.current)],
+        [collectionCompletionSource(() => collectionRef.current.items, preferencesRef.current, useWord.current, () => otherChapters.current)],
       ),
       synonymCollection({
         items: () => collectionRef.current.items,

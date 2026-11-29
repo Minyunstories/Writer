@@ -77,15 +77,28 @@ export function describe(item: CollectionItem): string {
 export interface Preferences {
   favorites: Set<string>
   recent: Map<string, number>
+  /** Whether an entry already stands in the book (a used image moves down). */
+  usedInBook?: (item: CollectionItem) => boolean
 }
 
-/** Within a group: favourites first, then recently used (newest first), then the rest as it stands. */
+/**
+ * Within a group: favourites first. Then words: recently used (newest first), then the rest as it stands.
+ * Images the other way round, so they do not repeat: unused first, then used ones (in the book or here
+ * lately), older uses before newer, the image used last at the end.
+ */
 export function preferred(a: CollectionItem, b: CollectionItem, prefs: Preferences | undefined): number {
   if (!prefs) return 0
   const keyA = favoriteKey(a.category, a.text)
   const keyB = favoriteKey(b.category, b.text)
   const favorite = Number(prefs.favorites.has(keyB)) - Number(prefs.favorites.has(keyA))
-  return favorite || (prefs.recent.get(keyB) ?? 0) - (prefs.recent.get(keyA) ?? 0)
+  if (favorite) return favorite
+  const recentA = prefs.recent.get(keyA) ?? 0
+  const recentB = prefs.recent.get(keyB) ?? 0
+  if (isImage(a) && isImage(b)) {
+    const used = (item: CollectionItem, recent: number) => recent > 0 || !!prefs.usedInBook?.(item)
+    return Number(used(a, recentA)) - Number(used(b, recentB)) || recentA - recentB
+  }
+  return recentB - recentA
 }
 
 /** A suggestion; `used` marks one that already stands in the chapter. */
@@ -166,6 +179,23 @@ export function countIn(chapter: string, text: string): number {
   return count
 }
 
+/** How often an entry stands here and in the rest of the book, as said under it; single words only count here. */
+export function usesLine(here: number, elsewhere: number, words: number): string {
+  if (words >= 2 && elsewhere) return here ? `${here + elsewhere}× im Buch, davon ${here}× hier` : `${elsewhere}× im Buch`
+  return here ? `${here}× im Kapitel` : ''
+}
+
+const wordsIn = (text: string) => text.replace(/\*\*|__|==|[*_]/g, '').trim().split(/\s+/).filter(Boolean).length
+
+/** Counts in the rest of the book, kept until its text changes (not at every key). */
+let elsewhereCounts = { book: '', counts: new Map<string, number>() }
+function countElsewhere(book: string, text: string): number {
+  if (book !== elsewhereCounts.book) elsewhereCounts = { book, counts: new Map() }
+  let count = elsewhereCounts.counts.get(text)
+  if (count === undefined) elsewhereCounts.counts.set(text, (count = countIn(book, text)))
+  return count
+}
+
 /** The searchable fields of each item, lower-cased once per collection list. */
 const searchable = new WeakMap<CollectionItem[], { text: string; other: string[]; image: boolean }[]>()
 function fieldsOf(items: CollectionItem[]) {
@@ -200,6 +230,8 @@ export function collectionCompletionSource(
   items: () => CollectionItem[],
   preferences?: () => Preferences,
   onUse?: (item: CollectionItem) => void,
+  /** The other chapters of the book, lower-cased: images and phrases are counted there too. */
+  book?: () => string,
 ) {
   return (context: CompletionContext): CompletionResult | null => {
     const line = context.state.doc.lineAt(context.pos)
@@ -227,13 +259,23 @@ export function collectionCompletionSource(
     if (sense) ranked = ranked.map((step) => step.filter((item) => senseOf(item) === sense))
     // Within the first step the groups stay together, in the order they first appear: groups for the word itself
     // before groups for another form of it, and at each of the two the image groups after the others.
-    const prefs = preferences?.()
+    const chapter = (context.state.doc.sliceString(0, from) + context.state.doc.sliceString(context.pos)).toLowerCase()
+    const rest = book?.() ?? ''
+    // Phrases and images already in the book or this chapter (an image used there moves down in its group).
+    const inBook = new Map<CollectionItem, boolean>()
+    const usedInBook = (item: CollectionItem) => {
+      let used = inBook.get(item)
+      if (used === undefined)
+        inBook.set(item, (used = wordsIn(item.text) >= 2 && (countIn(chapter, item.text) > 0 || (!!rest && countElsewhere(rest, item.text) > 0))))
+      return used
+    }
+    const given = preferences?.()
+    const prefs = given && { ...given, usedInBook }
     const exact = exactGroupsFor(all, query)
     const tiers = groupOrder.length
     const place = (item: CollectionItem) =>
       (exact.has(groupKey(item)) ? 0 : 2 * tiers) + (isImage(item) ? tiers : 0) + groupOrder.indexOf(groupKey(item))
     ranked[0].sort((a, b) => place(a) - place(b) || preferred(a, b, prefs))
-    const chapter = (context.state.doc.sliceString(0, from) + context.state.doc.sliceString(context.pos)).toLowerCase()
     // Group matches stand under a heading per group (which says where they come from), the rest under one heading.
     const headings = new Map<string, CompletionSection>()
     const sectionOf = (item: CollectionItem) => {
@@ -245,8 +287,10 @@ export function collectionCompletionSource(
     const shown = ranked.flatMap((step, index) => step.map((item) => ({ item, grouped: index === 0 }))).slice(0, MAX_OPTIONS)
     const options: CollectionCompletion[] = shown.map(({ item, grouped }) => {
         const line = grouped ? about(item) : describe(item)
-        const times = countIn(chapter, item.text)
-        const detail = [times ? `${times}× im Kapitel` : '', line].filter(Boolean).join(' · ')
+        const here = countIn(chapter, item.text)
+        const words = wordsIn(item.text)
+        const elsewhere = words >= 2 && rest ? countElsewhere(rest, item.text) : 0
+        const detail = [usesLine(here, elsewhere, words), line].filter(Boolean).join(' · ')
         return {
           // Shown without markup; the text itself goes in as written.
           label: item.text.replace(/\*\*|__|==|[*_]/g, ''),
@@ -257,7 +301,7 @@ export function collectionCompletionSource(
             view.dispatch({ ...insertCompletionText(view.state, item.text, start, end), annotations: pickedCompletion.of(completion) })
             onUse?.(item)
           },
-          ...(times ? { used: true } : {}),
+          ...(here || elsewhere ? { used: true } : {}),
         }
       })
     if (options.length === 0) return null

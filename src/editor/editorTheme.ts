@@ -53,12 +53,10 @@ export const editorTheme = EditorView.theme(
       borderBottom: '1px solid color-mix(in srgb, var(--border) 60%, transparent)',
     },
     '.cm-tooltip.cm-tooltip-autocomplete > ul > li:last-child': { borderBottom: 'none' },
-    // A heading per group of the collection (and one for the other matches); it stays at the top while its group scrolls.
+    // A heading per group of the collection (and one for the other matches). It scrolls with the list: a heading that
+    // stuck to the top would cover the suggestion chosen with the arrow keys (CodeMirror scrolls that one to the top edge).
     '.cm-tooltip.cm-tooltip-autocomplete > ul > completion-section': {
       display: 'block',
-      position: 'sticky',
-      top: '0',
-      zIndex: '1',
       padding: '0.6em 0.85em 0.3em',
       fontSize: '11px',
       letterSpacing: '0.03em',
