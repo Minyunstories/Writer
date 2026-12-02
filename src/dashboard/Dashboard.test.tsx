@@ -177,7 +177,8 @@ test('the book menu sets a cover pattern, drawn on the cover', async () => {
   expect(within(menu()).getByRole('button', { name: 'Ohne Muster' })).toHaveAttribute('aria-pressed', 'true')
   await user.click(within(menu()).getByRole('button', { name: 'Muster Rauten' }))
   await waitFor(async () => expect((await getBook(book.id))!.shelf).toEqual({ pattern: 'diamonds' }))
-  await waitFor(() => expect(cover).toHaveAttribute('data-pattern', 'diamonds'))
+  await waitFor(() => expect(cover).toHaveAttribute('data-pattern'))
+  expect(cover.style.getPropertyValue('--pattern')).toContain('data:image/svg+xml')
   // The menu stays open so the next pattern can be tried.
   await waitFor(() => expect(within(menu()).getByRole('button', { name: 'Muster Rauten' })).toHaveAttribute('aria-pressed', 'true'))
   expect(within(menu()).getByRole('button', { name: 'Ohne Muster' })).toHaveAttribute('aria-pressed', 'false')
@@ -196,6 +197,20 @@ test('every pattern is offered, in the cover colour', async () => {
   for (const name of ['Streifen', 'Rauten', 'Punkte', 'Zickzack', 'Schuppen']) {
     const swatch = within(menu).getByRole('button', { name: `Muster ${name}` })
     expect(swatch.style.backgroundColor).toBe('rgb(40, 54, 80)')
-    expect(swatch).toHaveAttribute('data-pattern')
+    expect(swatch.style.getPropertyValue('--pattern')).toContain('data:image/svg+xml')
   }
+})
+
+test('the pattern generator makes an own pattern for a cover', async () => {
+  const user = userEvent.setup()
+  const book = await createBook('Sturmlied')
+  renderDashboard()
+  const card = await screen.findByRole('article', { name: 'Sturmlied' })
+  await user.click(within(card).getByRole('button', { name: 'Buchmenü für Sturmlied' }))
+  await user.click(screen.getByRole('button', { name: 'Eigenes Muster gestalten' }))
+  const dialog = screen.getByRole('dialog', { name: 'Muster für Sturmlied' })
+  await user.click(within(dialog).getByRole('button', { name: 'Waben' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Übernehmen' }))
+  await waitFor(async () => expect((await getBook(book.id))!.shelf?.pattern).toMatch(/"hexgrid"/))
+  await waitFor(() => expect(within(card).getByRole('link', { name: 'Sturmlied' })).toHaveAttribute('data-pattern'))
 })

@@ -30,6 +30,7 @@
     "fflate": "^0.8.3",
     "harper.js": "^3.2.0",
     "idb": "^8.0.4",
+    "patterns": "github:Minyunstories/Patterns#5260054ba33712b412d3e9b7fc4c388971397032",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.30.6"

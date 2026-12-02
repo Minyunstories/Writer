@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { COVERS, coverOf, HIGHLIGHTS, highlightOf } from '../lib/bookStyle'
 import { isModuleOn, MODULES, type ModuleId } from '../modules/modules'
-import { COVER_PATTERNS, patternOf, type CoverPattern } from '../shelf/shelf'
+import { COVER_PATTERNS, isLegacyPattern, patternOf, patternVars } from '../shelf/shelf'
 import type { Book, EnglishDialect } from '../types'
 
 interface Props {
@@ -9,7 +9,9 @@ interface Props {
   onCover: (color: string) => void
   onHighlight: (color: string) => void
   /** null: no pattern. */
-  onPattern: (pattern: CoverPattern | null) => void
+  onPattern: (pattern: string | null) => void
+  /** Opens the pattern generator for this book. */
+  onCustomPattern: () => void
   onDialect: (dialect: EnglishDialect) => void
   onModule: (id: ModuleId, on: boolean) => void
   onRename: () => void
@@ -18,7 +20,7 @@ interface Props {
 }
 
 /** The "⋯" menu of a book on the shelf: colours, pattern, check, modules, rename, delete. */
-export function BookMenu({ book, onCover, onHighlight, onPattern, onDialect, onModule, onRename, onDelete, onClose }: Props) {
+export function BookMenu({ book, onCover, onHighlight, onPattern, onCustomPattern, onDialect, onModule, onRename, onDelete, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const label = `Buchmenü für ${book.title}`
   const cover = coverOf(book)
@@ -78,11 +80,21 @@ export function BookMenu({ book, onCover, onHighlight, onPattern, onDialect, onM
             aria-label={`Muster ${option.name}`}
             title={option.name}
             aria-pressed={pattern === option.id}
-            data-pattern={option.id}
-            style={{ backgroundColor: cover }}
+            style={{ backgroundColor: cover, ...patternVars(option.id) }}
             onClick={() => onPattern(option.id)}
           />
         ))}
+        <button
+          type="button"
+          className="book-menu-swatch book-menu-swatch-square book-menu-pattern book-menu-custom"
+          aria-label="Eigenes Muster gestalten"
+          title="Eigenes Muster …"
+          aria-pressed={pattern !== undefined && !isLegacyPattern(pattern)}
+          style={{ backgroundColor: cover, ...(pattern && !isLegacyPattern(pattern) ? patternVars(pattern) : {}) }}
+          onClick={onCustomPattern}
+        >
+          <span aria-hidden="true">✎</span>
+        </button>
       </div>
       <span className="book-menu-label">Farbe für Markierungen</span>
       <div className="book-menu-highlights">

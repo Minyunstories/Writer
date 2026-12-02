@@ -30,3 +30,15 @@ test('isStarred and patternOf read the shelf; unknown patterns show as none', ()
   expect(patternOf({ shelf: { pattern: 'scales' } })).toBe('scales')
   expect(patternOf({ shelf: { pattern: 'tartan' } })).toBeUndefined()
 })
+
+test('generator codes are patterns too; unchanged old patterns keep their id', async () => {
+  const { coverPattern, patternValue, patternVars, COVER_PATTERNS: legacy } = await import('./shelf')
+  const code = '{"layers":[{"shape":"hexgrid"}]}'
+  expect(patternOf({ shelf: { pattern: code } })).toBe(code)
+  expect(coverPattern(code)?.layers[0].shape).toBe('hexgrid')
+  expect(patternValue(legacy[4].pattern)).toBe('scales')
+  expect(patternValue({ layers: [{ shape: 'star' }] })?.startsWith('{')).toBe(true)
+  expect(patternValue(null)).toBeNull()
+  expect(patternVars('dots')?.['--pattern-size']).toBe('11px 11px')
+  expect(patternVars('tartan')).toBeUndefined()
+})

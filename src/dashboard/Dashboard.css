@@ -146,31 +146,10 @@ button.dashboard-new {
 }
 
 /*
- * Cover patterns, Ton in Ton: light lines over the cover colour. Each pattern sets the
- * image and its tile size; the cover draws it as a band at the top and bottom, the menu
- * as a swatch.
+ * Cover patterns, Ton in Ton: light lines over the cover colour. --pattern and --pattern-size
+ * come from the pattern generator (patternVars in src/shelf/shelf.ts); the cover draws it as a
+ * band at the top and bottom, the menu as a swatch.
  */
-[data-pattern='stripes'] {
-  --pattern: repeating-linear-gradient(45deg, rgba(246, 238, 224, 0.1) 0 2px, transparent 2px 11px);
-}
-
-[data-pattern='diamonds'] {
-  --pattern: repeating-linear-gradient(45deg, rgba(246, 238, 224, 0.12) 0 1px, transparent 1px 13px),
-    repeating-linear-gradient(-45deg, rgba(246, 238, 224, 0.12) 0 1px, transparent 1px 13px);
-}
-
-[data-pattern='dots'] {
-  --pattern: radial-gradient(rgba(246, 238, 224, 0.17) 1.4px, transparent 1.9px);
-  --pattern-size: 11px 11px;
-}
-
-[data-pattern='zigzag'] {
-  --pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9'%3E%3Cpath d='M0 7.5L7 1.5L14 7.5' fill='none' stroke='%23f6eee0' stroke-opacity='.16' stroke-width='1.3'/%3E%3C/svg%3E");
-}
-
-[data-pattern='scales'] {
-  --pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M0 8a8 8 0 0 1 16 0M-8 16a8 8 0 0 1 16 0M8 16a8 8 0 0 1 16 0' fill='none' stroke='%23f6eee0' stroke-opacity='.15' stroke-width='1.2'/%3E%3C/svg%3E");
-}
 
 /*
  * The bands sit at the top and bottom, right of the spine, with the text between them.
@@ -288,7 +267,7 @@ button.book-menu-button:hover:not(:disabled) {
 
 .book-menu-patterns {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -297,6 +276,34 @@ button.book-menu-pattern,
 button.book-menu-pattern:hover:not(:disabled) {
   background-image: var(--pattern);
   background-size: var(--pattern-size, auto);
+}
+
+button.book-menu-custom {
+  font-size: 15px;
+  line-height: 1;
+  color: rgba(246, 238, 224, 0.85);
+}
+
+.pattern-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+}
+
+/* The pattern generator's editor in the app's colours. */
+.pattern-dialog .pt-editor {
+  --pattern-editor-fg: var(--text);
+  --pattern-editor-muted: var(--text-muted);
+  --pattern-editor-line: var(--border);
+  --pattern-editor-field: var(--surface-2);
+  --pattern-editor-accent: var(--accent);
+}
+
+.pattern-dialog-cover {
+  display: block;
+  height: 120px;
+  border-radius: 4px 10px 10px 4px;
+  margin-bottom: 4px;
 }
 
 .book-menu-highlights {

@@ -10,8 +10,9 @@ import { ConfirmDialog, PromptDialog } from '../ui/Dialogs'
 import { updateSpelling } from '../storage/spelling'
 import { setModule } from '../storage/modules'
 import { setPattern, setStarred } from '../storage/shelf'
-import { isStarred, patternOf, shelfOrder } from '../shelf/shelf'
+import { isStarred, patternOf, patternVars, shelfOrder } from '../shelf/shelf'
 import { BookMenu } from './BookMenu'
+import { PatternDialog } from './PatternDialog'
 import './Dashboard.css'
 
 /** The feather, served next to the app. */
@@ -23,7 +24,7 @@ interface BookSummary {
   chapters: number
 }
 
-type DialogState = { kind: 'create' } | { kind: 'rename'; book: Book } | { kind: 'delete'; book: Book } | null
+type DialogState = { kind: 'create' } | { kind: 'rename'; book: Book } | { kind: 'delete'; book: Book } | { kind: 'pattern'; book: Book } | null
 
 const dateFormat = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
 const timeFormat = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' })
@@ -137,8 +138,8 @@ export function Dashboard() {
               to={`/book/${book.id}`}
               className="book-cover"
               aria-label={book.title}
-              style={{ '--cover': coverOf(book) } as CSSProperties}
-              data-pattern={patternOf(book)}
+              style={{ '--cover': coverOf(book), ...patternVars(patternOf(book)) } as CSSProperties}
+              data-pattern={patternVars(patternOf(book)) ? '' : undefined}
             >
               <span className="book-cover-title">{book.title}</span>
               <span className="book-cover-rule" aria-hidden="true" />
@@ -173,6 +174,10 @@ export function Dashboard() {
                 onCover={(cover) => void restyle(book.id, { cover })}
                 onHighlight={(highlight) => void restyle(book.id, { highlight })}
                 onPattern={(pattern) => void reshelve(() => setPattern(book.id, pattern))}
+                onCustomPattern={() => {
+                  setMenuFor(null)
+                  setDialog({ kind: 'pattern', book })
+                }}
                 onDialect={(dialect) =>
                   void updateSpelling(book.id, (current) => ({ ...current, dialect }))
                     .catch(() => setError('Das hat nicht geklappt. Bitte versuche es noch einmal.'))
@@ -205,6 +210,18 @@ export function Dashboard() {
           </button>
         )}
       </div>
+
+      {dialog?.kind === 'pattern' && (
+        <PatternDialog
+          book={dialog.book}
+          cover={coverOf(dialog.book)}
+          onSave={(pattern) => {
+            setDialog(null)
+            void reshelve(() => setPattern(dialog.book.id, pattern))
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
 
       {dialog?.kind === 'create' && (
         <PromptDialog
