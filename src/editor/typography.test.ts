@@ -53,3 +53,94 @@ test('Backspace right after a change brings back the plain character', () => {
 test('a whole text is converted the same way, leaving list markers and rules alone', () => {
   expect(typographic(`"Hi," he said - 'go.'\n- item\n---\nIt's done -- mostly.`)).toBe(`“Hi,” he said – ‘go.’\n- item\n---\nIt’s done — mostly.`)
 })
+
+/** Pretends a phone keyboard (IME) is composing a word, as Android keyboards do while typing. */
+function setComposing(view: EditorView, on: boolean) {
+  Object.defineProperty(view, 'composing', { configurable: true, get: () => on })
+  Object.defineProperty(view, 'compositionStarted', { configurable: true, get: () => on })
+}
+
+test('while a phone keyboard composes a word, quotes are left alone and curled once it is done', async () => {
+  const view = setup()
+  setComposing(view, true)
+  type(view, "don't")
+  // Changing the text under the keyboard's composition makes it type extra characters.
+  expect(view.state.doc.toString()).toBe("don't")
+  setComposing(view, false)
+  view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(view.state.doc.toString()).toBe('don’t')
+  expect(view.state.selection.main.head).toBe(5)
+})
+
+test('quotes stay plain while the keyboard is still composing when the check runs', async () => {
+  const view = setup()
+  setComposing(view, true)
+  type(view, "'Go")
+  view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(view.state.doc.toString()).toBe("'Go")
+  setComposing(view, false)
+  type(view, ' ')
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(view.state.doc.toString()).toBe('‘Go ')
+})
+
+test('plain quotes that were there before a composition stay as they are', async () => {
+  const view = setup(`He said "x".`)
+  setComposing(view, true)
+  type(view, ' ok')
+  setComposing(view, false)
+  view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(view.state.doc.toString()).toBe(`He said "x". ok`)
+})
+
+async function finishComposition(view: EditorView) {
+  setComposing(view, false)
+  view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+  await new Promise((resolve) => setTimeout(resolve, 80))
+}
+
+test('dashes and dots typed while composing are converted once the word is done', async () => {
+  const view = setup('A')
+  setComposing(view, true)
+  type(view, ' waited -- then - left...')
+  await finishComposition(view)
+  expect(view.state.doc.toString()).toBe('A waited — then – left…')
+})
+
+test('a list marker typed while composing stays a hyphen', async () => {
+  const view = setup()
+  setComposing(view, true)
+  type(view, '- first')
+  await finishComposition(view)
+  expect(view.state.doc.toString()).toBe('- first')
+})
+
+test('two quotes typed together while composing curl the right way', async () => {
+  const view = setup()
+  setComposing(view, true)
+  type(view, `"'Go`)
+  await finishComposition(view)
+  expect(view.state.doc.toString()).toBe('“‘Go')
+})
+
+test('pasted text keeps its plain quotes even while the keyboard is composing', async () => {
+  const view = setup('x ')
+  setComposing(view, true)
+  view.dispatch({ changes: { from: 2, insert: `He said "x".` }, userEvent: 'input.paste' })
+  await finishComposition(view)
+  expect(view.state.doc.toString()).toBe(`x He said "x".`)
+})
+
+test('Backspace right after a deferred curl brings back the plain apostrophe', async () => {
+  const view = setup('don')
+  setComposing(view, true)
+  type(view, "'")
+  await finishComposition(view)
+  expect(view.state.doc.toString()).toBe('don’')
+  view.contentDOM.focus()
+  runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'Backspace' }), 'editor')
+  expect(view.state.doc.toString()).toBe("don'")
+})

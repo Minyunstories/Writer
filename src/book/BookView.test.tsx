@@ -8,6 +8,7 @@ import { createBook, createChapter, getChapter, listChapters, resetDatabaseForTe
 import { Editor } from '../editor/Editor'
 import { createEntry, createFolder, getEntry, listEntries, listFolders } from '../storage/wiki'
 import { BookView } from './BookView'
+import { forgetSpotsForTests } from './lastSpot'
 import { ZoomControl } from './ZoomControl'
 
 function Location() {
@@ -38,6 +39,7 @@ function renderAt(path: string, withEditor = false) {
 beforeEach(async () => {
   await resetDatabaseForTests()
   localStorage.clear()
+  forgetSpotsForTests()
 })
 
 test('shows title, back link and the three tabs', async () => {
@@ -484,6 +486,138 @@ test('the chapter list and a missing chapter open without jumping to the last pl
   await savePlace(book.id, { chapterId: 'weg', offset: 5, at: Date.now() + 1 })
   renderAt(`/book/${book.id}`, true)
   await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${first.id}`))
+})
+
+test('back from the wiki, the Kapitel tab returns to the chapter and the spot where the cursor was', async () => {
+  const user = userEvent.setup()
+  const book = await createBook('Sturmlied')
+  await createChapter(book.id, 'Anfang', 'eins')
+  const second = await createChapter(book.id, 'Sturm', 'Erste Zeile\nzweite Zeile hier')
+  renderAt(`/book/${book.id}/chapters/${second.id}`, true)
+  const view = await editorView()
+  view.dispatch({ selection: { anchor: 18 } })
+  await user.click(screen.getByRole('tab', { name: 'Wiki' }))
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/book/${book.id}/wiki`))
+  await user.click(screen.getByRole('tab', { name: 'Kapitel' }))
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${second.id}`))
+  const back = await editorView()
+  await waitFor(() => expect(back.state.selection.main.head).toBe(18))
+})
+
+test('the Kapitel tab without a spot from this visit goes to the last place where text was changed', async () => {
+  const user = userEvent.setup()
+  const book = await createBook('Sturmlied')
+  await createChapter(book.id, 'Anfang', 'eins')
+  const second = await createChapter(book.id, 'Sturm', 'drei vier fünf')
+  await savePlace(book.id, { chapterId: second.id, offset: 5, at: Date.now() })
+  renderAt(`/book/${book.id}/wiki`, true)
+  await user.click(await screen.findByRole('tab', { name: 'Kapitel' }))
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${second.id}`))
+  const view = await editorView()
+  await waitFor(() => expect(view.state.selection.main.head).toBe(5))
+})
+
+test('a newer place from the other device, brought by a sync run, is offered with a button', async () => {
+  const user = userEvent.setup()
+  const book = await createBook('Sturmlied')
+  const first = await createChapter(book.id, 'Anfang', 'eins zwei')
+  const second = await createChapter(book.id, 'Sturm', 'drei vier fünf')
+  renderAt(`/book/${book.id}/chapters/${first.id}`, true)
+  await editorView()
+  expect(screen.queryByRole('button', { name: 'Dorthin springen' })).not.toBeInTheDocument()
+  // As a sync run does: the place from the other device lands in storage, then the run is announced.
+  await savePlace(book.id, { chapterId: second.id, offset: 5, at: Date.now() })
+  window.dispatchEvent(new Event('mw:synced'))
+  const hint = await screen.findByRole('status', { name: 'Schreibstelle vom anderen Gerät' })
+  expect(hint).toHaveTextContent('Am anderen Gerät zuletzt geschrieben: „Sturm“')
+  await user.click(within(hint).getByRole('button', { name: 'Dorthin springen' }))
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${second.id}`))
+  const view = await editorView()
+  await waitFor(() => expect(view.state.selection.main.head).toBe(5))
+  expect(screen.queryByRole('status', { name: 'Schreibstelle vom anderen Gerät' })).not.toBeInTheDocument()
+})
+
+test('the place hint can be closed, and places written here never show it', async () => {
+  const user = userEvent.setup()
+  const book = await createBook('Sturmlied')
+  const first = await createChapter(book.id, 'Anfang', 'eins zwei')
+  const second = await createChapter(book.id, 'Sturm', 'drei vier fünf')
+  renderAt(`/book/${book.id}/chapters/${first.id}`, true)
+  const view = await editorView()
+  // Typing here stores this device's own place a second later.
+  view.dispatch({ changes: { from: 4, insert: ' und' }, selection: { anchor: 8 }, userEvent: 'input.type' })
+  await waitFor(async () => expect((await db.getBook(book.id))?.place?.offset).toBe(8), { timeout: 3000 })
+  window.dispatchEvent(new Event('mw:synced'))
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(screen.queryByRole('status', { name: 'Schreibstelle vom anderen Gerät' })).not.toBeInTheDocument()
+
+  await savePlace(book.id, { chapterId: second.id, offset: 5, at: Date.now() + 10 })
+  window.dispatchEvent(new Event('mw:synced'))
+  const hint = await screen.findByRole('status', { name: 'Schreibstelle vom anderen Gerät' })
+  await user.click(within(hint).getByRole('button', { name: 'Hinweis schließen' }))
+  expect(screen.queryByRole('status', { name: 'Schreibstelle vom anderen Gerät' })).not.toBeInTheDocument()
+  expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${first.id}`)
+  // The same place again (another sync run) does not bring it back.
+  window.dispatchEvent(new Event('mw:synced'))
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(screen.queryByRole('status', { name: 'Schreibstelle vom anderen Gerät' })).not.toBeInTheDocument()
+})
+
+test('focus mode: a click on a wiki name shows the panel above the text; leaving focus mode ends that', async () => {
+  const user = userEvent.setup()
+  const { setFocusMode } = await import('../editor/focusMode')
+  const book = await createBook('Sturmlied')
+  const chapter = await createChapter(book.id, 'Anfang', 'Pascal stood.')
+  await createEntry(book.id, 'Pascal')
+  renderAt(`/book/${book.id}/chapters/${chapter.id}`, true)
+  const link = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('.editor .cm-mw-link')
+    if (!found) throw new Error('no link yet')
+    return found
+  })
+  setFocusMode(true)
+  await user.click(link)
+  const panel = await screen.findByRole('complementary', { name: 'Wiki-Eintrag' })
+  expect(panel).toHaveClass('wiki-panel')
+  // The focus-mode styles keep a panel hidden unless the book view carries this class.
+  await waitFor(() => expect(document.querySelector('.book-view')).toHaveClass('focus-panel'))
+  setFocusMode(false)
+  await waitFor(() => expect(document.querySelector('.book-view')).not.toHaveClass('focus-panel'))
+  // A panel open before focus mode starts stays hidden in it, as before.
+  setFocusMode(true)
+  expect(document.querySelector('.book-view')).not.toHaveClass('focus-panel')
+  setFocusMode(false)
+})
+
+test('the place hint does not offer the spot the Kapitel tab just went to', async () => {
+  const user = userEvent.setup()
+  const book = await createBook('Sturmlied')
+  await createChapter(book.id, 'Anfang', 'eins')
+  const second = await createChapter(book.id, 'Sturm', 'drei vier fünf')
+  renderAt(`/book/${book.id}/wiki`, true)
+  await screen.findByRole('tab', { name: 'Kapitel' })
+  await savePlace(book.id, { chapterId: second.id, offset: 5, at: Date.now() })
+  window.dispatchEvent(new Event('mw:synced'))
+  await waitFor(async () => expect((await db.getBook(book.id))?.place?.offset).toBe(5))
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  await user.click(screen.getByRole('tab', { name: 'Kapitel' }))
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${second.id}`))
+  await editorView()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(screen.queryByRole('status', { name: 'Schreibstelle vom anderen Gerät' })).not.toBeInTheDocument()
+})
+
+test('a spot in a chapter deleted since falls back to the last place', async () => {
+  const user = userEvent.setup()
+  const { rememberSpot } = await import('./lastSpot')
+  const book = await createBook('Sturmlied')
+  await createChapter(book.id, 'Anfang', 'eins')
+  const second = await createChapter(book.id, 'Sturm', 'drei vier fünf')
+  rememberSpot(book.id, 'weg', 3)
+  await savePlace(book.id, { chapterId: second.id, offset: 5, at: Date.now() })
+  renderAt(`/book/${book.id}/wiki`, true)
+  await user.click(await screen.findByRole('tab', { name: 'Kapitel' }))
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/chapters/${second.id}`))
 })
 
 test('Neues Kapitel in a book with chapters opens the new chapter, not the first', async () => {

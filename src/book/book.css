@@ -914,3 +914,96 @@ a.sidebar-manuscript.active {
   margin: 0.4rem 0 0;
   font-size: 12px;
 }
+
+/* A newer place from the other device, offered after a sync run. */
+.place-hint {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin: 0.5rem 0.75rem 0;
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.place-hint > span {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.focus-mode .place-hint {
+  display: none;
+}
+
+/* Wiki tab: search field above the tree; while it has text, a flat list of hits replaces the tree. */
+.wiki-search {
+  display: block;
+  width: 100%;
+  margin: 0 0 0.5rem;
+  padding: 0.45rem 0.7rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--font-ui);
+  font-size: 14px;
+}
+
+.wiki-search-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.wiki-search-hits a {
+  display: block;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.wiki-search-hits a.first {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.wiki-search-hits a:hover,
+.wiki-search-hits li.active a {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.wiki-search-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-search-meta {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: none) {
+  .wiki-search {
+    font-size: 16px;
+    padding: 0.6rem 0.75rem;
+  }
+
+  .wiki-search-hits a {
+    padding-top: 0.7rem;
+    padding-bottom: 0.7rem;
+  }
+}

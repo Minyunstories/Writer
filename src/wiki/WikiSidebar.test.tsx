@@ -118,3 +118,66 @@ test('a folder colour is chosen from the palette and can be removed', async () =
   await user.click(within(screen.getByRole('dialog', { name: 'Farbe für „Orte“' })).getByRole('button', { name: 'Keine Farbe' }))
   await waitFor(async () => expect((await listFolders(orte.bookId)).find((f) => f.id === orte.id)!.color).toBeUndefined())
 })
+
+test('the search field filters the entries by name and alias; Enter opens the first, Esc clears', async () => {
+  const book = await createBook('B')
+  const orte = await createFolder(book.id, 'Orte')
+  await createEntry(book.id, 'Hafen', orte.id)
+  const mira = await createEntry(book.id, 'Mira')
+  await createEntry(book.id, 'Tom')
+  const { updateEntry } = await import('../storage/wiki')
+  await updateEntry(mira.id, { aliases: ['die Kapitänin'] })
+  const folders = await listFolders(book.id)
+  const entries = await listEntries(book.id)
+  let navigated = 0
+  const { Routes, Route, useLocation } = await import('react-router-dom')
+  const Where = () => <output data-testid="where">{useLocation().pathname}</output>
+  render(
+    <MemoryRouter initialEntries={[`/book/${book.id}/wiki`]}>
+      <Routes>
+        <Route
+          path="*"
+          element={
+            <>
+              <WikiSidebar
+                bookId={book.id}
+                folders={folders}
+                entries={entries}
+                onNavigate={() => navigated++}
+                onCreateFolder={() => {}}
+                onCreateEntry={() => {}}
+                onRenameFolder={() => {}}
+                onDeleteFolder={() => {}}
+              />
+              <Where />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  )
+  const user = userEvent.setup()
+  const field = screen.getByRole('searchbox', { name: 'Eintrag suchen' })
+  await user.type(field, 'haf')
+  const results = screen.getByRole('list', { name: 'Treffer' })
+  expect(within(results).getAllByRole('link').map((link) => link.textContent)).toEqual(['HafenOrte'])
+  expect(screen.queryByRole('link', { name: /Tom/ })).not.toBeInTheDocument()
+
+  await user.clear(field)
+  await user.type(field, 'kapit')
+  const hit = within(screen.getByRole('list', { name: 'Treffer' })).getByRole('link')
+  expect(hit).toHaveTextContent('Mira')
+  expect(hit).toHaveTextContent('die Kapitänin')
+
+  await user.keyboard('{Enter}')
+  expect(screen.getByTestId('where')).toHaveTextContent(`/book/${book.id}/wiki/${mira.id}`)
+  expect(navigated).toBe(1)
+
+  await user.click(field)
+  await user.keyboard('{Escape}')
+  expect(field).toHaveValue('')
+  expect(screen.getByRole('link', { name: 'Tom' })).toBeInTheDocument()
+
+  await user.type(field, 'xyz')
+  expect(screen.getByText('Kein Eintrag gefunden')).toBeInTheDocument()
+})

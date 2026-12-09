@@ -25,6 +25,7 @@ import { pasteParagraphs } from './paragraphs'
 import { ChapterSaver, type SaveState } from './saver'
 import { minimalChanges } from './minimalChanges'
 import { StatusBar } from './StatusBar'
+import { noteOwnPlace } from '../book/lastSpot'
 import './editor.css'
 
 const COUNT_DELAY = 250
@@ -218,7 +219,9 @@ export function Editor({ book, chapter, onChanged, extraExtensions, jumpTo, onJu
       if (placeOffset === null) return
       const offset = placeOffset
       placeOffset = null
-      void savePlace(book.id, { chapterId: chapter.id, offset, at: Date.now() }).catch(() => {})
+      const at = Date.now()
+      noteOwnPlace(book.id, at)
+      void savePlace(book.id, { chapterId: chapter.id, offset, at }).catch(() => {})
     }
     const rememberPlace = (offset: number) => {
       placeOffset = offset

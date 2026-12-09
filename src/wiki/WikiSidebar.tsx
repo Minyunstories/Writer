@@ -1,6 +1,8 @@
 import { useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
 import { COVERS } from '../lib/bookStyle'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { searchJump } from '../jump/jump'
+import { normalize } from '../vocabulary/knowledge'
 import type { WikiItem } from '../storage/wiki'
 import type { WikiEntry, WikiFolder } from '../types'
 import { orderedChildren, starredFirst } from './order'
@@ -49,6 +51,11 @@ export function WikiSidebar({
   const [palette, setPalette] = useState<string | null>(null)
   const [dragging, setDragging] = useState<WikiItem | null>(null)
   const [over, setOver] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const navigate = useNavigate()
+  // Only punctuation is no query (it would list everything).
+  const searching = normalize(query) !== ''
+  const hits = searching ? searchJump(query, [], entries, folders) : []
   const folderIds = new Set(folders.map((folder) => folder.id))
   const parentOf = (id: string | null | undefined) => (id && folderIds.has(id) ? id : null)
 
@@ -239,10 +246,58 @@ export function WikiSidebar({
 
   const empty = folders.length === 0 && entries.length === 0
 
+  const open = (id: string) => {
+    navigate(`/book/${bookId}/wiki/${id}`)
+    onNavigate()
+  }
+
   return (
     <>
+      {!empty && (
+        <input
+          type="search"
+          className="wiki-search"
+          aria-label="Eintrag suchen"
+          placeholder="Eintrag suchen …"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter that ends a word in an input method (Japanese, say) only finishes the word.
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'Enter' && hits.length) {
+              event.preventDefault()
+              open(hits[0].id)
+            } else if (event.key === 'Escape' && query) {
+              event.preventDefault()
+              setQuery('')
+            }
+          }}
+        />
+      )}
       {empty ? (
         <p className="muted sidebar-empty">Noch keine Einträge</p>
+      ) : searching ? (
+        hits.length ? (
+          <ul className="wiki-search-hits" aria-label="Treffer">
+            {hits.map((hit, index) => (
+              <li key={hit.id} className={hit.id === activeEntryId ? 'active' : undefined}>
+                <Link
+                  to={`/book/${bookId}/wiki/${hit.id}`}
+                  aria-current={hit.id === activeEntryId ? 'page' : undefined}
+                  className={index === 0 ? 'first' : undefined}
+                  onClick={onNavigate}
+                >
+                  <span className="wiki-search-name">{hit.title}</span>
+                  {(hit.alias || hit.label !== 'Wiki') && (
+                    <span className="wiki-search-meta">{[hit.alias, hit.label === 'Wiki' ? '' : hit.label.replace(/^Wiki · /, '')].filter(Boolean).join(' · ')}</span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted sidebar-empty">Kein Eintrag gefunden</p>
+        )
       ) : (
         <ul className={`wiki-tree${arranging ? ' arranging' : ''}`}>{renderChildren(null, 0)}</ul>
       )}

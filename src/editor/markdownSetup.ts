@@ -78,6 +78,8 @@ export const formatKeys: KeyBinding[] = [
 
 /** Typing a third dot turns "..." into an ellipsis (…), in chapters and notes alike. */
 export const ellipsis = EditorView.inputHandler.of((view, from, to, text) => {
+  // Never under a phone keyboard's composition (it would type extra characters); typography.ts converts it afterwards.
+  if (view.composing || view.compositionStarted) return false
   if (text !== '.' || from !== to || view.state.sliceDoc(from - 2, from) !== '..') return false
   view.dispatch({ changes: { from: from - 2, to, insert: '…' }, selection: { anchor: from - 1 }, userEvent: 'input.type' })
   return true

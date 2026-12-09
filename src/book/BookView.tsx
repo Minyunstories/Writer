@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { CHANGED_EVENT, SYNCED_EVENT } from '../storage/connection'
 import { createChapter, getBook, getChapter, listChapters, updateChapter } from '../storage/db'
 import { createEntry, createFolder, deleteFolder, getImage, listEntries, listFolders, moveWikiItem, renameFolder, setFolderColor, stepWikiItem } from '../storage/wiki'
-import type { Book, Chapter, ChapterGroup, CollectionItem, WikiEntry, WikiFolder } from '../types'
+import type { Book, BookPlace, Chapter, ChapterGroup, CollectionItem, WikiEntry, WikiFolder } from '../types'
 import { Outline } from '../outline/Outline'
 import { SyncStatus } from '../sync/SyncStatus'
 import type { JumpTarget } from '../editor/Editor'
@@ -58,6 +58,8 @@ import { mapPosition, separateParagraphs } from '../editor/paragraphs'
 import { placeComments, resolveAnchor } from '../storage/comments'
 import { addNote, deleteNote, moveNoteToChapter, moveNoteToEntry, setEntryStar, updateNote } from '../storage/notes'
 import { WikiHome } from '../wiki/WikiHome'
+import { ownPlaceAt, rememberSpot, spotIn } from './lastSpot'
+import { FOCUS_EVENT, isFocusMode } from '../editor/focusMode'
 import { RelationsSection } from '../wiki/RelationsSection'
 import { RelationGraph } from '../graph/RelationGraph'
 import { ChapterDialog, type GroupChoice } from './ChapterDialog'
@@ -127,6 +129,11 @@ const SECTIONS: Section[] = ['chapters', 'wiki', 'outline', 'manuscript']
 /** A mouse or trackpad: focusing the text does not open an on-screen keyboard. */
 function canHover(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover)').matches
+}
+
+/** Two places close enough that jumping from one to the other changes nothing worth offering. */
+function isNear(a: { chapterId: string; offset: number }, b: { chapterId: string; offset: number }): boolean {
+  return a.chapterId === b.chapterId && Math.abs(a.offset - b.offset) < 80
 }
 
 type WikiView = 'home' | 'graph' | 'address' | 'sketches'
@@ -297,8 +304,16 @@ export function BookView({ renderChapter }: Props) {
   }, [section])
 
   /** Opens an entry in the panel as a fresh start, e.g. from the chapter text or the outline. */
+  // In focus mode the panels stay hidden, except one opened from a name in focus mode itself.
+  const [panelInFocus, setPanelInFocus] = useState(false)
+  useEffect(() => {
+    const reset = () => setPanelInFocus(false)
+    window.addEventListener(FOCUS_EVENT, reset)
+    return () => window.removeEventListener(FOCUS_EVENT, reset)
+  }, [])
   const openPanel = useCallback(
     (entryId: string) => {
+      setPanelInFocus(isFocusMode())
       setNotesOpen(false)
       setSearchOpen(false)
       closeDrawerOnPhone()
@@ -427,9 +442,13 @@ export function BookView({ renderChapter }: Props) {
       ViewPlugin.define((view) => {
         editorViewRef.current = view
         setScenes(splitScenes(view.state.doc.toString()))
+        const spotChapter = activeChapterRef.current?.id
+        const spotBook = bookId
+        if (spotChapter) rememberSpot(spotBook, spotChapter, view.state.selection.main.head)
         let timer: ReturnType<typeof setTimeout> | undefined
         return {
           update: (update) => {
+            if (spotChapter && (update.selectionSet || update.docChanged)) rememberSpot(spotBook, spotChapter, update.state.selection.main.head)
             if (!update.docChanged) return
             clearTimeout(timer)
             timer = setTimeout(() => setScenes(splitScenes(update.view.state.doc.toString())), 600)
@@ -562,6 +581,28 @@ export function BookView({ renderChapter }: Props) {
       navigate(`/book/${book.id}/chapters`, { replace: true })
     }
   }, [book, section, rawSection, activeChapter, chapters, itemId, navigate])
+
+  // A sync run brought a newer place from the other device while this book is open: offer it
+  // (opening the book jumps there by itself; later on, jumping away from the text would be rude).
+  const seenPlace = useRef<{ bookId: string; at: number } | null>(null)
+  const [placeHint, setPlaceHint] = useState<BookPlace | null>(null)
+  useEffect(() => {
+    if (!book) return
+    const place = book.place
+    const at = place?.at ?? -Infinity
+    if (seenPlace.current?.bookId !== book.id) {
+      seenPlace.current = { bookId: book.id, at }
+      setPlaceHint(null)
+      return
+    }
+    if (!place || at <= seenPlace.current.at) return
+    seenPlace.current = { bookId: book.id, at }
+    if (at <= ownPlaceAt(book.id)) return
+    const spot = spotIn(book.id)
+    if (spot && isNear(spot, place)) return
+    setPlaceHint(place)
+  }, [book])
+  const placeHintChapter = placeHint ? chapters.find((chapter) => chapter.id === placeHint.chapterId) : undefined
 
   const modules = book ? drawerModules(book) : []
   const drawerAvailable = section === 'chapters' && !!activeChapter && modules.length > 0
@@ -907,7 +948,7 @@ export function BookView({ renderChapter }: Props) {
 
   return (
     <div
-      className={`book book-view${sidebarOpen ? ' sidebar-open' : ''}`}
+      className={`book book-view${sidebarOpen ? ' sidebar-open' : ''}${panelInFocus && panelEntry && !notesOpen && !searchOpen ? ' focus-panel' : ''}`}
       // The book's highlight colour for every text field inside.
       style={{ '--mw-highlight': highlightOf(book) } as CSSProperties}
     >
@@ -978,7 +1019,18 @@ export function BookView({ renderChapter }: Props) {
             chapters={chapters}
             section={section}
             activeChapterId={activeChapter?.id}
-            onSelectSection={(next) => navigate(`/book/${book.id}/${next}`)}
+            onSelectSection={(next) => {
+              // Back to the text: where the cursor was during this visit, else where text was last changed.
+              const spot =
+                next === 'chapters' && section !== 'chapters'
+                  ? [spotIn(book.id), book.place].find((candidate) => candidate && chapters.some((chapter) => chapter.id === candidate.chapterId))
+                  : undefined
+              if (spot) {
+                if (placeHint && isNear(placeHint, spot)) setPlaceHint(null)
+                setJump({ chapterId: spot.chapterId, from: spot.offset, to: spot.offset, key: Date.now(), focus: canHover() })
+                navigate(`/book/${book.id}/chapters/${spot.chapterId}`)
+              } else navigate(`/book/${book.id}/${next}`)
+            }}
             onNavigate={closeSidebarOnPhone}
             onCreateChapter={() => void handleCreate()}
             onRenameChapter={(chapter) => setDialog({ kind: 'rename', chapter })}
@@ -1073,6 +1125,24 @@ export function BookView({ renderChapter }: Props) {
         <div className="sidebar-scrim" onClick={() => setSidebarOpen(false)} />
 
         <main className="book-main">
+          {section === 'chapters' && placeHint && placeHintChapter && (
+            <div className="place-hint" role="status" aria-label="Schreibstelle vom anderen Gerät">
+              <span>Am anderen Gerät zuletzt geschrieben: „{placeHintChapter.title}“</span>
+              <button
+                className="primary"
+                onClick={() => {
+                  setPlaceHint(null)
+                  setJump({ chapterId: placeHint.chapterId, from: placeHint.offset, to: placeHint.offset, key: Date.now(), focus: canHover() })
+                  navigate(`/book/${book.id}/chapters/${placeHint.chapterId}`)
+                }}
+              >
+                Dorthin springen
+              </button>
+              <button className="ghost icon" aria-label="Hinweis schließen" title="Schließen" onClick={() => setPlaceHint(null)}>
+                ×
+              </button>
+            </div>
+          )}
           {section === 'chapters' && activeChapter && (
             renderChapter ? (
               renderChapter({
@@ -1368,7 +1438,7 @@ export function BookView({ renderChapter }: Props) {
           />
         )}
         {!notesOpen && !searchOpen && panelEntry && (
-          <aside className="book-panel" aria-label="Wiki-Eintrag">
+          <aside className="book-panel wiki-panel" aria-label="Wiki-Eintrag">
             <header className="book-panel-header">
               <Link to={`/book/${book.id}/wiki/${panelEntry.id}`} className="book-panel-open">
                 Im Wiki öffnen

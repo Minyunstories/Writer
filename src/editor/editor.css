@@ -231,8 +231,28 @@ button.editor-grammar.on .icon-svg {
 .focus-mode .sidebar-scrim,
 .focus-mode .book-panel,
 .focus-mode .editor-toolbar,
-.focus-mode .editor-status {
+.focus-mode .editor-status,
+.focus-mode .panel-handle {
   display: none !important;
+}
+
+/* A wiki name clicked in focus mode opens its panel next to the text; focus mode stays. */
+@media screen {
+  .focus-mode .book-view.focus-panel .book-panel.wiki-panel {
+    display: flex !important;
+  }
+}
+
+/* "Fokus beenden" moves aside so the panel's own buttons stay reachable. */
+@media screen and (min-width: 721px) {
+  /* The handle to resize it; on a phone the panel is a sheet from the bottom without one. */
+  .focus-mode .book-view.focus-panel .panel-handle {
+    display: block !important;
+  }
+
+  .focus-mode .book-view.focus-panel .focus-exit {
+    right: calc(var(--panel-width, 380px) + 1rem);
+  }
 }
 
 .focus-mode .cm-line {
