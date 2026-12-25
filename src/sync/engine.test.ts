@@ -575,3 +575,325 @@ test('sketches: a rename on A survives a later stroke on B', async () => {
     expect((await getBook(book.id))!.sketches![0]).toMatchObject({ name: 'Burg', strokes: [expect.objectContaining({ points: [9, 9, 8, 8] })] })
   }
 })
+
+/** Wraps repo.getBlob so that `action` runs on this device while its run fetches the first file. */
+function duringFetch(action: () => Promise<unknown>) {
+  const original = repo.getBlob.bind(repo)
+  let done = false
+  repo.getBlob = async (sha) => {
+    const data = await original(sha)
+    if (!done) {
+      done = true
+      await action()
+    }
+    return data
+  }
+  return () => {
+    repo.getBlob = original
+  }
+}
+
+test('vocabulary: a word added on B while B fetches A’s changes keeps both; a word deleted on A stays deleted', async () => {
+  const { addWord, deleteWord } = await import('../storage/vocabulary')
+  const { getBook } = await import('../storage/db')
+  const words = async (device: string) => {
+    await on(device)
+    const [book] = await listBooks()
+    return ((await getBook(book.id))!.vocabulary?.words ?? []).map((word) => word.word).sort()
+  }
+  await on(A)
+  const book = await createBook('Sturmlied')
+  const old = await addWord(book.id, { word: 'stone' })
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await addWord(book.id, { word: 'bread' })
+  await deleteWord(book.id, old.id)
+  await sync(A)
+  const restore = duringFetch(() => addWord(book.id, { word: 'salt' }))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  expect(await words(A)).toEqual(['bread', 'salt'])
+  expect(await words(B)).toEqual(['bread', 'salt'])
+})
+
+test('address: a rank added on B while B fetches A’s changes keeps both; a rank deleted on A stays deleted', async () => {
+  const { addRank, deleteRank } = await import('../storage/address')
+  const { getBook } = await import('../storage/db')
+  const ranks = async (device: string) => {
+    await on(device)
+    const [book] = await listBooks()
+    return ((await getBook(book.id))!.address?.ranks ?? []).map((rank) => rank.name).sort()
+  }
+  await on(A)
+  const book = await createBook('Sturmlied')
+  const old = await addRank(book.id, 'Sergeant')
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await addRank(book.id, 'Captain')
+  await deleteRank(book.id, old.id)
+  await sync(A)
+  const restore = duringFetch(() => addRank(book.id, 'Admiral'))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  expect(await ranks(A)).toEqual(['Admiral', 'Captain'])
+  expect(await ranks(B)).toEqual(['Admiral', 'Captain'])
+})
+
+test('collection: an item added on B while B fetches A’s changes keeps both; an item deleted on A stays deleted', async () => {
+  const { addToCollection, deleteCollectionItem, getCollection } = await import('../storage/collection')
+  const texts = async (device: string) => {
+    await on(device)
+    return (await getCollection()).items.map((item) => item.text).sort()
+  }
+  await seedA()
+  const old = (await addToCollection({ text: 'The storm came.', category: 'Wetter' }))!
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await addToCollection({ text: 'Rain fell.', category: 'Wetter' })
+  await deleteCollectionItem(old.id)
+  await sync(A)
+  const restore = duringFetch(() => addToCollection({ text: 'The wind rose.', category: 'Wetter' }))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  expect(await texts(A)).toEqual(['Rain fell.', 'The wind rose.'])
+  expect(await texts(B)).toEqual(['Rain fell.', 'The wind rose.'])
+})
+
+test('notes: a note added on B while B fetches A’s changes keeps both', async () => {
+  const { addNote, updateNote } = await import('../storage/notes')
+  const { getBook } = await import('../storage/db')
+  const notes = async (device: string) => {
+    await on(device)
+    const [book] = await listBooks()
+    return ((await getBook(book.id))!.notes ?? []).map((note) => `${note.text}${note.done ? ' ✓' : ''}`).sort()
+  }
+  const { book } = await seedA()
+  const old = (await addNote(book.id, 'Check the map.'))!
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await addNote(book.id, 'Rain fell.')
+  await updateNote(book.id, old.id, { done: true })
+  await sync(A)
+  const restore = duringFetch(() => addNote(book.id, 'The wind rose.'))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  expect(await notes(A)).toEqual(['Check the map. ✓', 'Rain fell.', 'The wind rose.'])
+  expect(await notes(B)).toEqual(['Check the map. ✓', 'Rain fell.', 'The wind rose.'])
+})
+
+test('relationships: a relation added on B while B fetches A’s changes keeps both; one deleted on A stays deleted', async () => {
+  const { addRelation, addRelationType, deleteRelation } = await import('../storage/relations')
+  const { getBook } = await import('../storage/db')
+  const relations = async (device: string) => {
+    await on(device)
+    const [book] = await listBooks()
+    return ((await getBook(book.id))!.relations?.relations ?? []).map((relation) => `${relation.from}-${relation.to}`).sort()
+  }
+  const { book } = await seedA()
+  const type = await addRelationType(book.id, 'Freund von')
+  const old = await addRelation(book.id, { from: 'a', to: 'b', typeId: type.id })
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await addRelation(book.id, { from: 'c', to: 'd', typeId: type.id })
+  await deleteRelation(book.id, old.id)
+  await sync(A)
+  const restore = duringFetch(() => addRelation(book.id, { from: 'e', to: 'f', typeId: type.id }))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  expect(await relations(A)).toEqual(['c-d', 'e-f'])
+  expect(await relations(B)).toEqual(['c-d', 'e-f'])
+})
+
+test('a chapter trashed on B while A renamed another stays in the trash; no empty copy comes back, restoring brings its text', async () => {
+  const { listTrash, restoreTrash, trashChapter } = await import('../storage/trash')
+  const { book, one, two } = await seedA()
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await updateChapter(one.id, { title: 'Prolog' })
+  await sync(A)
+  await on(B)
+  await trashChapter(two.id)
+  await sync(B)
+  await sync(A)
+  await sync(B)
+  expect(await chaptersOf(A)).toEqual([['Prolog', 'eins']])
+  expect(await chaptersOf(B)).toEqual([['Prolog', 'eins']])
+  expect((await repo.files()).has(`books/${book.id}/chapters/${two.id}.md`)).toBe(false)
+  await on(A)
+  const [item] = await listTrash(book.id)
+  await restoreTrash(item.id)
+  await sync(A)
+  await sync(B)
+  expect(await chaptersOf(A)).toEqual([['Prolog', 'eins'], ['Sturm', 'zwei']])
+  expect(await chaptersOf(B)).toEqual([['Prolog', 'eins'], ['Sturm', 'zwei']])
+})
+
+test('a chapter added on A while B trashes another: the trashed one stays gone, the new one arrives', async () => {
+  const { trashChapter } = await import('../storage/trash')
+  const { book, two } = await seedA()
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await createChapter(book.id, 'Drei', 'drei')
+  await sync(A)
+  await on(B)
+  await trashChapter(two.id)
+  await sync(B)
+  await sync(A)
+  expect(await chaptersOf(A)).toEqual([['Anfang', 'eins'], ['Drei', 'drei']])
+  expect(await chaptersOf(B)).toEqual([['Anfang', 'eins'], ['Drei', 'drei']])
+})
+
+test('a chapter trashed on B while B fetches A’s rename of another stays in the trash on both devices', async () => {
+  const { listTrash, restoreTrash, trashChapter } = await import('../storage/trash')
+  const { book, one, two } = await seedA()
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await updateChapter(one.id, { title: 'Prolog' })
+  await sync(A)
+  const restore = duringFetch(() => trashChapter(two.id))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  expect(await chaptersOf(A)).toEqual([['Prolog', 'eins']])
+  expect(await chaptersOf(B)).toEqual([['Prolog', 'eins']])
+  await on(A)
+  const [item] = await listTrash(book.id)
+  await restoreTrash(item.id)
+  await sync(A)
+  await sync(B)
+  expect(await chaptersOf(B)).toEqual([['Prolog', 'eins'], ['Sturm', 'zwei']])
+})
+
+test('an outline cleared on B while B fetches A’s changes stays cleared', async () => {
+  const { book, one, two } = await seedA()
+  await updateChapter(two.id, { outline: 'Regen' })
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await updateChapter(one.id, { title: 'Prolog' })
+  await sync(A)
+  const restore = duringFetch(() => updateChapter(two.id, { outline: '' }))
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  for (const device of [A, B]) {
+    await on(device)
+    expect((await getChapter(two.id))!.outline ?? '').toBe('')
+  }
+  expect((await repo.files()).has(`books/${book.id}/outline/${two.id}.md`)).toBe(false)
+})
+
+test('wiki folders: a folder created on B while B fetches A’s new folder keeps both, with its entry', async () => {
+  const folderNames = async (device: string) => {
+    await on(device)
+    const [book] = await listBooks()
+    return (await listFolders(book.id)).map((folder) => folder.name).sort()
+  }
+  const { book } = await seedA()
+  await createFolder(book.id, 'Orte')
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await createFolder(book.id, 'Figuren')
+  await sync(A)
+  let entryId = ''
+  const restore = duringFetch(async () => {
+    const folder = await createFolder(book.id, 'Neu')
+    entryId = (await createEntry(book.id, 'Pascal', folder.id)).id
+  })
+  await sync(B)
+  restore()
+  await sync(A)
+  await sync(B)
+  for (const device of [A, B]) {
+    expect(await folderNames(device)).toEqual(['Figuren', 'Neu', 'Orte'])
+    const folder = (await listFolders(book.id)).find((item) => item.name === 'Neu')!
+    expect((await listEntries(book.id)).find((entry) => entry.id === entryId)!.folderId).toBe(folder.id)
+  }
+})
+
+test('a book deleted on B while B fetches A’s edit to it comes back whole, nothing is dropped without asking', async () => {
+  const { book, one } = await seedA()
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await updateChapter(one.id, { content: 'eins von A' })
+  await sync(A)
+  const asked: string[][] = []
+  const restore = duringFetch(() => deleteBook(book.id))
+  await sync(B)
+  restore()
+  for (const device of [A, B, A, B]) await sync(device, async (titles) => (asked.push(titles), true))
+  expect(asked).toEqual([])
+  // Every chapter keeps its text. (Titles of a book recreated this way are a known gap, see the handbook.)
+  for (const device of [A, B]) expect((await chaptersOf(device)).map(([, content]) => content)).toEqual(['eins von A', 'zwei'])
+})
+
+test('a book deleted on B during a run whose commit fails comes back whole on the next run', async () => {
+  const { book, one } = await seedA()
+  await createChapter(book.id, 'Drei', 'drei')
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await updateChapter(one.id, { content: 'eins von A' })
+  await sync(A)
+  const asked: string[][] = []
+  const restore = duringFetch(() => deleteBook(book.id))
+  const original = repo.commit.bind(repo)
+  repo.commit = async () => {
+    repo.commit = original
+    throw new GitHubError('offline', 'offline')
+  }
+  await expect(sync(B)).rejects.toBeInstanceOf(GitHubError)
+  restore()
+  for (const device of [B, A, B, A]) await sync(device, async (titles) => (asked.push(titles), true))
+  expect(asked).toEqual([])
+  // Every chapter keeps its text (order and titles of a book recreated this way are a known gap).
+  for (const device of [A, B]) expect((await chaptersOf(device)).map(([, content]) => content).sort()).toEqual(['drei', 'eins von A', 'zwei'])
+})
+
+test('a book deleted on B during a run that A’s commit interrupts comes back whole after the retry', async () => {
+  const { book, one } = await seedA()
+  const three = await createChapter(book.id, 'Drei', 'drei')
+  await sync(A)
+  await sync(B)
+  await on(A)
+  await updateChapter(one.id, { content: 'eins von A' })
+  await sync(A)
+  await updateChapter(three.id, { content: 'drei von A' })
+  const asked: string[][] = []
+  const restore = duringFetch(() => deleteBook(book.id))
+  // A slips in between B's planning and B's commit.
+  const original = repo.commit.bind(repo)
+  repo.commit = async (input) => {
+    repo.commit = original
+    await sync(A)
+    await on(B)
+    return original(input)
+  }
+  await sync(B)
+  restore()
+  for (const device of [A, B, A]) await sync(device, async (titles) => (asked.push(titles), true))
+  expect(asked).toEqual([])
+  for (const device of [A, B]) expect((await chaptersOf(device)).map(([, content]) => content).sort()).toEqual(['drei von A', 'eins von A', 'zwei'])
+})

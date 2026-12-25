@@ -107,6 +107,40 @@ test('book.json: remote title and order, local-only chapters appended', async ()
   expect(notes).toEqual([{ bookTitle: 'Sturmlied II', kind: 'book', name: 'Sturmlied II' }])
 })
 
+test('book.json and outline do not bring back a chapter deleted here; a chapter whose text arrives is created', async () => {
+  const { deleteChapter } = await import('../storage/db')
+  const { p, book, a, b } = await seed()
+  await deleteChapter(b.id)
+  const remote = JSON.stringify({
+    id: book.id,
+    title: 'Sturmlied',
+    font: 'literata',
+    createdAt: 1,
+    chapters: [
+      { id: a.id, title: 'Anfang' },
+      { id: b.id, title: 'Sturm' },
+      { id: 'new', title: 'Neu' },
+    ],
+  })
+  const { obsolete } = await applyFull({
+    conflicts: [{ path: `${p}book.json`, remote }],
+    write: new Map([
+      [`${p}outline/${b.id}.md`, 'Plan'],
+      [`${p}chapters/new.md`, 'The storm came.'],
+      [`${p}outline/new.md`, 'Rain fell.'],
+    ]),
+    snapshot: await readLocalFiles(),
+  })
+  expect((await listChapters(book.id)).map((c) => [c.title, c.content, c.outline])).toEqual([
+    ['Anfang', 'alt', ''],
+    ['Neu', 'The storm came.', 'Rain fell.'],
+  ])
+  expect(await getChapter(b.id)).toBeUndefined()
+  expect((await getBook(book.id))!.chapterOrder).toEqual([a.id, 'new'])
+  // This device never writes the outline back: the repository drops it instead of sending it every time.
+  expect(obsolete).toEqual([`${p}outline/${b.id}.md`])
+})
+
 test('chapter conflict keeps both versions', async () => {
   const { p, book, a, b, snapshot } = await seed()
   const notes = await apply({ conflicts: [{ path: `${p}chapters/${a.id}.md`, remote: 'aus dem Repo' }], snapshot })
@@ -164,6 +198,40 @@ test('folders: a plain pull replaces, a conflict unites', async () => {
   expect((await listFolders(book.id)).map((f) => f.id).sort()).toEqual([folder.id, 'r1'].sort())
   await apply({ write: new Map([[`${p}wiki/folders.json`, remote]]), snapshot: await readLocalFiles() })
   expect((await listFolders(book.id)).map((f) => f.id)).toEqual(['r1'])
+})
+
+test('folders created or renamed here during the run are kept by a plain pull; the others follow the repository', async () => {
+  const { deleteFolder, renameFolder } = await import('../storage/wiki')
+  const { p, book, folder } = await seed()
+  const second = await createFolder(book.id, 'Orte')
+  const third = await createFolder(book.id, 'Burg')
+  const fourth = await createFolder(book.id, 'Turm')
+  const planned = await readLocalFiles()
+  const fresh = await createFolder(book.id, 'Neu')
+  await renameFolder(second.id, 'Hütte')
+  await deleteFolder(fourth.id)
+  // There: the first folder is renamed, the second and third are deleted, the fourth is unchanged, another one is new.
+  const remote = JSON.stringify([
+    { id: folder.id, name: 'Leute', parentId: null, createdAt: 1 },
+    { id: fourth.id, name: 'Turm', parentId: null, createdAt: fourth.createdAt },
+    { id: 'r1', name: 'Mühle', parentId: null, createdAt: 2 },
+  ])
+  await apply({ write: new Map([[`${p}wiki/folders.json`, remote]]), snapshot: planned })
+  expect((await listFolders(book.id)).map((f) => [f.id, f.name]).sort()).toEqual(
+    [
+      [folder.id, 'Leute'],
+      ['r1', 'Mühle'],
+      [fresh.id, 'Neu'],
+      [second.id, 'Hütte'],
+    ].sort(),
+  )
+  expect(third.id).toBeTruthy()
+
+  // The file removed there (its last folder deleted): folders created here during the run stay.
+  const before = await readLocalFiles()
+  const late = await createFolder(book.id, 'Brunnen')
+  await apply({ remove: [`${p}wiki/folders.json`], snapshot: before })
+  expect((await listFolders(book.id)).map((f) => f.id)).toEqual([late.id])
 })
 
 test('files outside books/ and unreadable files are ignored', async () => {
@@ -404,7 +472,7 @@ test('folder colours: taken over from their file, kept by a pulled folders.json,
   expect((await listFolders(book.id))[0].color).toBeUndefined()
 })
 
-test('notes: taken over; when both devices changed them, both sets are merged by note, newest wins', async () => {
+test('notes: taken over; when both devices changed them (also during the run), both sets are merged by note, newest wins', async () => {
   const { p, book } = await seed()
   const mine = (await addNote(book.id, 'von hier'))!
   const remoteNote = { id: 'r1', text: 'von dort', done: false, createdAt: 1, updatedAt: 1 }
@@ -420,6 +488,13 @@ test('notes: taken over; when both devices changed them, both sets are merged by
   await updateNote(book.id, mine.id, { done: true })
   await apply({ write: new Map([[`${p}notes.json`, JSON.stringify([remoteNote])]]), snapshot: planned })
   expect((await getBook(book.id))!.notes!.find((n) => n.id === mine.id)!.done).toBe(true)
+
+  // Changed here during the run while the other device added a note: both are kept.
+  const during = await readLocalFiles()
+  await addNote(book.id, 'Rain fell.')
+  const theirNew = { id: 'r2', text: 'The wind rose.', done: false, createdAt: 2, updatedAt: 2 }
+  await apply({ write: new Map([[`${p}notes.json`, JSON.stringify([remoteNote, theirNew])]]), snapshot: during })
+  expect((await getBook(book.id))!.notes!.map((n) => n.text).sort()).toEqual(['Rain fell.', 'The wind rose.', 'von dort', 'von hier'])
 
   await apply({ write: new Map([[`${p}notes.json`, JSON.stringify([remoteNote])]]), snapshot: await readLocalFiles() })
   expect((await getBook(book.id))!.notes!.map((n) => n.id)).toEqual(['r1'])
@@ -467,11 +542,17 @@ test('the collection travels in its own file outside books/, merged when both si
   await applyFull({ conflicts: [{ path: 'collection/collection.json', remote: JSON.stringify(remote) }], snapshot: files })
   expect((await getCollection()).items.map((i) => i.text).sort()).toEqual(['He grinned.', 'She looked away.'])
 
-  // A plain pull replaces, unless the collection changed here during the run.
+  // A plain pull replaces; if the collection changed here during the run, both are merged.
   const planned = await readLocalFiles()
   await addToCollection({ text: 'Typed during the run.', category: 'Blicke' })
   await apply({ write: new Map([['collection/collection.json', JSON.stringify({ items: [] })]]), snapshot: planned })
   expect((await getCollection()).items).toHaveLength(3)
+  // Changed here during the run while the other device added an item: both are kept.
+  const during = await readLocalFiles()
+  await addToCollection({ text: 'Rain fell.', category: 'Wetter' })
+  const theirNew = { id: 'r2', text: 'The wind rose.', category: 'Wetter', createdAt: 2, updatedAt: 2 }
+  await apply({ write: new Map([['collection/collection.json', JSON.stringify({ items: [theirNew] })]]), snapshot: during })
+  expect((await getCollection()).items.map((i) => i.text).sort()).toEqual(['He grinned.', 'Rain fell.', 'She looked away.', 'The wind rose.', 'Typed during the run.'])
   await apply({ write: new Map([['collection/collection.json', JSON.stringify({ items: [remote.items[1]] })]]), snapshot: await readLocalFiles() })
   expect((await getCollection()).items.map((i) => i.id)).toEqual(['r1'])
   expect(mine.id).toBeTruthy()
@@ -527,7 +608,7 @@ test('comments: taken over, kept when changed here during the run, merged by com
   expect((await getChapter(a.id))!.comments).toBeUndefined()
 })
 
-test('relationships: taken over, kept when changed here during the run, merged on conflict', async () => {
+test('relationships: taken over, merged when changed here during the run or on conflict', async () => {
   const { addRelation, addRelationType, deleteRelation } = await import('../storage/relations')
   const { p, book } = await seed()
   const remote = { types: [{ id: 't1', forward: 'Lehrer von', backward: 'Schüler von' }], relations: [{ id: 'r1', from: 'a', to: 'b', typeId: 't1', createdAt: 1, updatedAt: 1 }] }
@@ -543,6 +624,12 @@ test('relationships: taken over, kept when changed here during the run, merged o
   const merged = (await getBook(book.id))!.relations!
   expect(merged.relations.map((r) => r.from)).toEqual(['c'])
   expect(merged.types.map((t) => t.forward).sort()).toEqual(['Lehrer von', 'befreundet mit'])
+  // Changed here during the run while the other device added a relation: both are kept, the deletion stays.
+  const during = await readLocalFiles()
+  await addRelation(book.id, { from: 'e', to: 'f', typeId: type.id })
+  const theirNew = { id: 'r2', from: 'g', to: 'h', typeId: 't1', createdAt: 2, updatedAt: 2 }
+  await apply({ write: new Map([[`${p}wiki/relations.json`, JSON.stringify({ types: remote.types, relations: [...remote.relations, theirNew] })]]), snapshot: during })
+  expect((await getBook(book.id))!.relations!.relations.map((r) => r.from).sort()).toEqual(['c', 'e', 'g'])
   await apply({ remove: [`${p}wiki/relations.json`], snapshot: await readLocalFiles() })
   expect((await getBook(book.id))!.relations).toBeUndefined()
 })
@@ -601,7 +688,7 @@ test('shelf: taken over, kept when changed here during the run, GitHub wins a co
   expect((await getBook(book.id))!.shelf).toEqual({ starred: true, pattern: 'dots' })
 })
 
-test('vocabulary: taken over, kept when changed here during the run, merged on conflict, removed', async () => {
+test('vocabulary: taken over, merged when changed here during the run or on conflict, removed', async () => {
   const { vocabularyFile } = await import('../vocabulary/vocabularyFile')
   const { p, book } = await seed()
   const word = (id: string, translation: string, updatedAt: number) => ({ id, word: id, translation, known: [], createdAt: 1, updatedAt })
@@ -619,6 +706,13 @@ test('vocabulary: taken over, kept when changed here during the run, merged on c
   await apply({ write: new Map([[`${p}vocabulary.json`, JSON.stringify({ learners: [], words: [] })]]), snapshot: planned })
   expect((await getBook(book.id))!.vocabulary!.words.map((w) => w.id)).toEqual(['w1', 'w2'])
 
+  // Changed here during the run while the other device changed it too: merged, nothing from either side is lost.
+  const during = await readLocalFiles()
+  await putVocabulary({ learners: [], words: [word('w1', 'water', 1), word('w2', 'stone', 2), word('w4', 'salt', 4)] })
+  const pulled = { learners: [], words: [word('w1', 'water', 1), word('w5', 'bread', 4)], deleted: ['w2'] }
+  await apply({ write: new Map([[`${p}vocabulary.json`, vocabularyFile(pulled)!]]), snapshot: during })
+  expect((await getBook(book.id))!.vocabulary!.words.map((w) => w.id)).toEqual(['w1', 'w4', 'w5'])
+
   await putVocabulary({ learners: [], words: [word('w1', 'water here', 5), word('w2', 'stone', 2)] })
   const theirs = { learners: [], words: [word('w1', 'water there', 3), word('w3', 'bread', 3)], deleted: ['w2'] }
   await applyFull({ conflicts: [{ path: `${p}vocabulary.json`, remote: vocabularyFile(theirs)! }], snapshot: await readLocalFiles() })
@@ -633,7 +727,7 @@ test('vocabulary: taken over, kept when changed here during the run, merged on c
   expect((await getBook(book.id))!.vocabulary).toBeUndefined()
 })
 
-test('address: taken over, kept when changed here during the run, merged on conflict, removed', async () => {
+test('address: taken over, merged when changed here during the run or on conflict, removed', async () => {
   const { addressFile } = await import('../address/addressFile')
   const { db } = await import('../storage/connection')
   const { p, book } = await seed()
@@ -650,6 +744,13 @@ test('address: taken over, kept when changed here during the run, merged on conf
   await putAddress({ ranks: [rank('r1', 'Duchess', 1), rank('r2', 'King', 2)], people: [], forms: [] })
   await apply({ write: new Map([[`${p}address.json`, addressFile({ ranks: [], people: [], forms: [], deleted: ['x'] })!]]), snapshot: planned })
   expect((await getBook(book.id))!.address!.ranks.map((r) => r.id)).toEqual(['r1', 'r2'])
+
+  // Changed here during the run while the other device changed it too: merged, nothing from either side is lost.
+  const during = await readLocalFiles()
+  await putAddress({ ranks: [rank('r1', 'Duchess', 1), rank('r2', 'King', 2), rank('r4', 'Admiral', 4)], people: [], forms: [] })
+  const pulled = { ranks: [rank('r1', 'Duchess', 1), rank('r5', 'Captain', 4)], people: [], forms: [], deleted: ['r2'] }
+  await apply({ write: new Map([[`${p}address.json`, addressFile(pulled)!]]), snapshot: during })
+  expect((await getBook(book.id))!.address!.ranks.map((r) => r.id).sort()).toEqual(['r1', 'r4', 'r5'])
 
   await putAddress({ ranks: [rank('r1', 'Duchess here', 5), rank('r2', 'King', 2)], people: [], forms: [] })
   const theirs = { ranks: [rank('r1', 'Duchess there', 3), rank('r3', 'Knight', 3)], people: [], forms: [], deleted: ['r2'] }

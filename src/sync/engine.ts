@@ -75,6 +75,7 @@ async function once(api: RemoteApi, options: SyncOptions, noted: ConflictNote[])
   const pulled = plan.pull.length + plan.conflicts.length + plan.deleteLocal.length
   const skipped = new Set<string>()
   const obsolete: string[] = []
+  const createdBooks = new Set<string>()
   let current = snapshot
   let currentSha = local
   if (pulled > 0) {
@@ -87,6 +88,7 @@ async function once(api: RemoteApi, options: SyncOptions, noted: ConflictNote[])
     noted.push(...applied.notes)
     for (const path of applied.skipped) skipped.add(path)
     obsolete.push(...applied.obsolete)
+    for (const bookId of applied.createdBooks) createdBooks.add(bookId)
 
     // Remember at once what was taken over. If the rest of this run fails or is repeated,
     // the same repository change is then not applied, merged or copied a second time.
@@ -100,6 +102,15 @@ async function once(api: RemoteApi, options: SyncOptions, noted: ConflictNote[])
 
     current = await readLocalFiles()
     currentSha = await hashAll(current)
+
+    // A book this run had to create again was deleted here while the run fetched a change to it. Forget its files
+    // that are missing now: if the commit fails or the run is repeated, they then read as new in the repository and
+    // the book comes back whole, instead of being planned as deleted here and dropped on the other device unasked.
+    const forget = [...progress.keys()].filter((path) => createdBooks.has(bookIdOf(path) ?? '') && !current.has(path))
+    if (forget.length) {
+      for (const path of forget) progress.delete(path)
+      await saveSyncState(api.id, progress)
+    }
   }
 
   // 2. Send what differs to the repository, as one commit.
@@ -121,8 +132,15 @@ async function once(api: RemoteApi, options: SyncOptions, noted: ConflictNote[])
     }
   }
   if (!initialised) inline.set(MARKER_PATH, MARKER_CONTENT)
-  // Only deletions that were planned as such.
-  const remove = [...plan.deleteRemote, ...obsolete].filter((path) => !currentSha.has(path) && remote.has(path))
+  // Deleted here during the run: the same on both sides when the run was planned, gone here now. Left in the
+  // repository, the next run would read them as new there and bring them back (a trashed chapter, a cleared outline).
+  // Not for a book this run had to create again: it was deleted here while the other device changed it, and the
+  // whole book comes back (deleting the rest would drop it on the other device without asking).
+  const deletedDuringRun = [...local]
+    .filter(([path, sha]) => remote.get(path) === sha && !currentSha.has(path) && !createdBooks.has(bookIdOf(path) ?? ''))
+    .map(([path]) => path)
+  // Only deletions that were planned as such or happened here during the run.
+  const remove = [...plan.deleteRemote, ...obsolete, ...deletedDuringRun].filter((path) => !currentSha.has(path) && remote.has(path))
   const pushed = write.size + inline.size + remove.length - (initialised ? 0 : 1)
   let latest = head?.commit ?? null
   if (write.size + inline.size + remove.length > 0) {

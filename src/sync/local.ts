@@ -124,7 +124,7 @@ const KIND_ORDER = ['book', 'style', 'modules', 'shelf', 'place', 'folders', 'te
  * the run saw when it was planned, both versions are kept. Returns one note per conflict
  * and the paths that could not be applied. If anything fails, nothing is changed.
  */
-export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: ConflictNote[]; skipped: string[]; obsolete: string[] }> {
+export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: ConflictNote[]; skipped: string[]; obsolete: string[]; createdBooks: string[] }> {
   const tx = (await db()).transaction([...STORES], 'readwrite') as unknown as Tx
   const books = tx.objectStore('books')
   const chapters = tx.objectStore('chapters')
@@ -138,15 +138,31 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
   const skipped: string[] = []
   /** Files the repository no longer needs: trash of a book that is not here (an older app deleted it). */
   const obsolete: string[] = []
+  /** Books that were not here and had to be created for a file (new there, or deleted here while the run fetched). */
+  const createdBooks: string[] = []
   const imageMeta = new Map<string, { entryId: string; type: string; width: number; height: number }>()
   const snapshotText = (path: string) => (change.snapshot.has(path) ? text(change.snapshot.get(path)) : undefined)
   const now = Date.now()
+  /** Chapters whose text comes with this change. */
+  const incomingText = new Set(
+    [...change.write.keys(), ...change.conflicts.map((conflict) => conflict.path)].flatMap((path) => {
+      const info = classifyPath(path)
+      return info?.kind === 'chapter' ? [info.id] : []
+    }),
+  )
+  /**
+   * A chapter that is not here and whose text does not come with this change was deleted here (moved to the
+   * trash, before or during the run). Another file of it must not bring it back as an empty chapter: its empty
+   * text would then replace the real one in the repository, and restoring it would keep the empty text.
+   */
+  const deletedHere = async (id: string) => !incomingText.has(id) && !(await chapters.get(id))
 
   const ensureBook = async (bookId: string): Promise<Book> => {
     const existing = await books.get(bookId)
     if (existing) return existing
     const created: Book = { id: bookId, title: 'Unbenannt', font: 'literata', chapterOrder: [], createdAt: now, updatedAt: now }
     await books.put(created)
+    createdBooks.push(bookId)
     return created
   }
 
@@ -170,7 +186,10 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
       return
     }
     await ensureBook(bookId)
-    const listed = file.chapters.filter((item) => item && typeof item.id === 'string')
+    const listed: BookFile['chapters'] = []
+    for (const item of file.chapters) {
+      if (item && typeof item.id === 'string' && !(await deletedHere(item.id))) listed.push(item)
+    }
     for (const item of listed) {
       const chapter = await ensureChapter(bookId, item.id)
       const title = typeof item.title === 'string' && item.title.trim() ? item.title : chapter.title
@@ -248,6 +267,11 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
   }
 
   async function writeOutline(path: string, bookId: string, id: string, data: FileData, conflict: boolean) {
+    if (await deletedHere(id)) {
+      // Nothing to attach it to; this device never writes it back, so the repository drops it.
+      obsolete.push(path)
+      return
+    }
     const remote = text(data)
     const chapter = await ensureChapter(bookId, id)
     const local = chapter.outline ?? ''
@@ -417,8 +441,8 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
   }
 
   /**
-   * The notepad: the repository's, unless changed here after the run was planned. When both
-   * sides changed it, the notes are merged by note and the newer version of each note wins.
+   * The notepad: the repository's. When it was also changed here (on conflict, or since the run
+   * was planned), the notes are merged by note and the newer version of each note wins.
    */
   async function writeNotes(path: string, bookId: string, data: FileData | undefined, conflict: boolean) {
     const remote = parseNotes(data)
@@ -430,9 +454,9 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     if (!book) return
     const local = book.notes ?? []
     const localText = local.length > 0 ? notesFile(local) : ''
-    if (!conflict && (snapshotText(path) ?? '') !== localText) return
+    const changedHere = (snapshotText(path) ?? '') !== localText
     let merged = remote
-    if (conflict) {
+    if (conflict || changedHere) {
       const byId = new Map(remote.map((note) => [note.id, note]))
       for (const note of local) {
         const theirs = byId.get(note.id)
@@ -447,8 +471,8 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
   }
 
   /**
-   * The collection shared by all books: the repository's, unless changed here after the run was
-   * planned. When both sides changed it, items are merged and deletions from either side kept.
+   * The collection shared by all books: the repository's. When it was also changed here (on
+   * conflict, or since the run was planned), items are merged and deletions from either side kept.
    */
   async function writeCollection(path: string, data: FileData | undefined, conflict: boolean) {
     const remote = parseCollection(data)
@@ -459,8 +483,8 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     const stored = await shared.get(COLLECTION_ID)
     const local: Collection = stored && 'items' in stored ? { items: stored.items, deleted: stored.deleted, guide: stored.guide } : { items: [] }
     const localText = hasCollection(local) ? collectionFile(local) : ''
-    if (!conflict && (snapshotText(path) ?? '') !== localText) return
-    const next = conflict ? mergeCollections(local, remote) : remote
+    const changedHere = (snapshotText(path) ?? '') !== localText
+    const next = conflict || changedHere ? mergeCollections(local, remote) : remote
     await shared.put({ ...next, id: COLLECTION_ID })
   }
 
@@ -481,7 +505,7 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     if (next.marks.length === 0) obsolete.push(path)
   }
 
-  /** Relationships: the repository's, unless changed here since the run was planned; on conflict merged. */
+  /** Relationships: the repository's; merged when also changed here (on conflict, or since the run was planned). */
   async function writeRelations(path: string, bookId: string, data: FileData | undefined, conflict: boolean) {
     const remote = parseRelations(data)
     if (!remote) {
@@ -491,15 +515,18 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     const book = await books.get(bookId)
     if (!book) return
     const localText = (book.relations && relationsFile(book.relations)) ?? ''
-    if (!conflict && (snapshotText(path) ?? '') !== localText) return
-    const next = conflict && book.relations ? mergeRelations(book.relations, remote) : remote
+    const changedHere = (snapshotText(path) ?? '') !== localText
+    const next = book.relations && (conflict || changedHere) ? mergeRelations(book.relations, remote) : remote
     const updated: Book = { ...book }
     if (relationsFile(next)) updated.relations = next
     else delete updated.relations
     await books.put(updated)
   }
 
-  /** The vocabulary book: the repository's, unless changed here since the run was planned; on conflict merged. */
+  /**
+   * The vocabulary book: the repository's; merged word by word when it was also changed here (on conflict, or since
+   * the run was planned – the run then records the repository's file as known, so keeping only ours would lose theirs).
+   */
   async function writeVocabulary(path: string, bookId: string, data: FileData | undefined, conflict: boolean) {
     const remote = parseVocabulary(data)
     if (!remote) {
@@ -509,15 +536,15 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     const book = await books.get(bookId)
     if (!book) return
     const localText = (book.vocabulary && vocabularyFile(book.vocabulary)) ?? ''
-    if (!conflict && (snapshotText(path) ?? '') !== localText) return
-    const next = conflict && book.vocabulary ? mergeVocabulary(book.vocabulary, remote) : remote
+    const changedHere = (snapshotText(path) ?? '') !== localText
+    const next = book.vocabulary && (conflict || changedHere) ? mergeVocabulary(book.vocabulary, remote) : remote
     const updated: Book = { ...book }
     if (vocabularyFile(next)) updated.vocabulary = next
     else delete updated.vocabulary
     await books.put(updated)
   }
 
-  /** Forms of address: the repository's, unless changed here since the run was planned; on conflict merged. */
+  /** Forms of address: the repository's; merged per rank, person and form when also changed here (as the vocabulary). */
   async function writeAddress(path: string, bookId: string, data: FileData | undefined, conflict: boolean) {
     const remote = parseAddress(data)
     if (!remote) {
@@ -527,8 +554,8 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     const book = await books.get(bookId)
     if (!book) return
     const localText = (book.address && addressFile(book.address)) ?? ''
-    if (!conflict && (snapshotText(path) ?? '') !== localText) return
-    const next = conflict && book.address ? mergeAddress(book.address, remote) : remote
+    const changedHere = (snapshotText(path) ?? '') !== localText
+    const next = book.address && (conflict || changedHere) ? mergeAddress(book.address, remote) : remote
     const updated: Book = { ...book }
     if (addressFile(next)) updated.address = next
     else delete updated.address
@@ -823,14 +850,27 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     await ensureBook(bookId)
     const remote = list.filter((folder) => folder && typeof folder.id === 'string')
     const remoteIds = new Set(remote.map((folder) => folder.id))
+    // The folders as they were when the run was planned. A folder created, renamed, moved or deleted here since then
+    // stays as it is here (the run then sends it up); the repository's file alone would undo that.
+    const plannedList = parseJson<Omit<WikiFolder, 'bookId'>[]>(change.snapshot.get(path))
+    const planned = new Map((Array.isArray(plannedList) ? plannedList : []).filter((folder) => folder && typeof folder.id === 'string').map((folder) => [folder.id, folder]))
+    const changedHere = (folder: WikiFolder) => {
+      const before = planned.get(folder.id)
+      return !before || before.name !== folder.name || (before.parentId ?? null) !== folder.parentId
+    }
     if (!conflict) {
-      for (const key of await folders.index('bookId').getAllKeys(bookId)) {
-        if (!remoteIds.has(key)) await folders.delete(key)
+      for (const folder of await folders.index('bookId').getAll(bookId)) {
+        if (!remoteIds.has(folder.id) && !changedHere(folder)) await folders.delete(folder.id)
       }
     } else {
       pending.push({ bookId, kind: 'folders', name: 'Ordner' })
     }
     for (const folder of remote) {
+      const here = await folders.get(folder.id)
+      if (!conflict && here && changedHere(here)) continue
+      const before = planned.get(folder.id)
+      const unchangedThere = before && before.name === folder.name && (before.parentId ?? null) === (folder.parentId ?? null)
+      if (!conflict && !here && unchangedThere) continue
       const next: WikiFolder = {
         id: folder.id,
         bookId,
@@ -839,12 +879,11 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
         createdAt: Number(folder.createdAt) || now,
       }
       // Templates live in wiki/templates.json; folders.json never changes them.
-      const existing = await folders.get(folder.id)
-      if (existing?.template?.length) next.template = existing.template
+      if (here?.template?.length) next.template = here.template
       // Colours live in wiki/colors.json.
-      if (existing?.color) next.color = existing.color
-      if (existing?.templateBlocks) next.templateBlocks = existing.templateBlocks
-      if (existing?.templateGroups) next.templateGroups = existing.templateGroups
+      if (here?.color) next.color = here.color
+      if (here?.templateBlocks) next.templateBlocks = here.templateBlocks
+      if (here?.templateGroups) next.templateGroups = here.templateGroups
       await folders.put(next)
     }
   }
@@ -1024,8 +1063,9 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
       else if (info.kind === 'sketch') await removeSketch(item.path, info.bookId, info.id)
       else if (info.kind === 'version') await versions.delete(info.id)
       else if (info.kind === 'trash') await trash.delete(info.id)
+      // Removed there: like an empty list, so folders created or changed here during the run stay.
       else if (info.kind === 'folders') {
-        for (const key of await folders.index('bookId').getAllKeys(info.bookId)) await folders.delete(key)
+        if (await books.get(info.bookId)) await writeFolders(item.path, info.bookId, '[]', false)
       }
     }
 
@@ -1043,7 +1083,7 @@ export async function applyRemoteFiles(change: RemoteChange): Promise<{ notes: C
     await tx.done.catch(() => {})
     throw error
   }
-  return { notes, skipped, obsolete }
+  return { notes, skipped, obsolete, createdBooks }
 }
 
 const STATE_ID = 'state'

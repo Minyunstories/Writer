@@ -55,8 +55,8 @@ test('a new stroke or an eraser hit does not redraw the strokes already there', 
   expect(first).toBeTruthy()
   const world = canvas.querySelector('.sketch-world')!.getAttribute('transform')!
   const [, tx, ty, scale] = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/.exec(world)!.map(Number)
-  fireEvent.pointerDown(canvas, { pointerId: 2, pointerType: 'mouse', button: 0, clientX: tx, clientY: ty + 25 * scale })
+  fireEvent.pointerDown(canvas, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: tx, clientY: ty + 25 * scale })
   await waitFor(() => expect(document.querySelector('.sketch-strokes .sketch-stroke')!.getAttribute('visibility')).toBe('hidden'))
   expect(calls.mock.calls.length).toBeLessThan(5)
-  fireEvent.pointerUp(canvas, { pointerId: 2, pointerType: 'mouse', clientX: tx, clientY: ty + 25 * scale })
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'mouse', clientX: tx, clientY: ty + 25 * scale })
 })
